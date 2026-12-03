@@ -1,0 +1,94 @@
+export interface Envelope<T> { code: string; message: string; data: T; trace_id: string; details?: unknown }
+export interface Page<T> { items: T[]; total: number; page: number; size: number }
+export interface TeamBrief { id: string; name: string; member_role?: string }
+export interface Me {
+  id: string; username: string; display_name: string; email: string | null
+  must_change_password: boolean; permissions: string[]; teams: TeamBrief[]
+}
+export interface User {
+  id: string; username: string; display_name: string; email: string | null; status: string
+  must_change_password: boolean; last_login_at: string | null; created_at: string; role_ids: string[]
+}
+export interface UserBrief { id: string; username: string; display_name: string }
+export interface UserDetail extends User { teams: TeamBrief[]; permissions: string[] }
+export interface Role { id: string; code: string; name: string; description: string; is_system: boolean; permissions: string[] }
+export interface Permission { code: string; name: string; module: string }
+export interface Team { id: string; name: string; code: string; description: string; status: string; created_at: string; member_count: number }
+export interface Member { user_id: string; username: string; display_name: string; member_role: string }
+export interface AuditLog {
+  id: string; created_at: string; username: string | null; action: string; resource_type: string
+  resource_id: string | null; outcome: string; detail: Record<string, unknown>; ip: string | null; trace_id: string | null
+}
+export interface Provider {
+  id: string; name: string; provider_type: string; base_url: string; status: string
+  has_credential: boolean; api_key_masked: string | null
+}
+export interface Deployment {
+  id: string; provider_id: string; provider_name: string; provider_type: string; name: string; model_name: string
+  model_type: string; capabilities: string[]; status: string
+  last_test_at: string | null; last_test_ok: boolean | null; last_test_message: string | null
+}
+export interface ModelRoute {
+  id: string; code: string; name: string; deployment_id: string; deployment_name: string
+  provider_type: string; is_default: boolean; status: string
+}
+export interface McpServer {
+  id: string; code: string; name: string; description: string; transport: string; url: string | null
+  launcher_key: string | null; auth_type: string; auth_header: string | null; auth_masked: string | null
+  status: string; health: string; health_message: string | null; last_checked_at: string | null; tool_count: number
+}
+export interface Tool {
+  id: string; server_id: string; server_code: string; server_name: string; tool_name: string; description: string
+  input_schema: Record<string, unknown>; output_schema: Record<string, unknown> | null
+  enabled: boolean; available: boolean; permission_policy: string; scope: string; team_ids: string[]
+}
+export interface ToolOption { id: string; server_name: string; tool_name: string; description: string; permission_policy: string }
+export interface Skill {
+  id: string; code: string; name: string; description: string; scope: string; status: string
+  team_ids: string[]; version_no: number; instructions: string; updated_at: string
+}
+export interface AgentConfig {
+  name: string; description: string; runtime_type: string; model_route_id: string; system_prompt: string
+  max_turns: number; permission_policy: string; tool_ids: string[]; skill_ids: string[]; grant_team_ids: string[]
+}
+export interface Agent extends Omit<AgentConfig, 'model_route_id'> {
+  id: string; team_id: string; team_name: string; code: string; status: string
+  current_version_no: number | null; updated_at: string; model_route_id: string | null
+}
+export interface AgentVersion {
+  id: string; version_no: number; runtime_type: string; system_prompt: string; max_turns: number
+  permission_policy: string; tools: { tool_name: string; server_code: string }[]
+  skills: { name: string; version_no: number }[]; release_note: string; created_at: string
+}
+export interface UsableAgent {
+  id: string; name: string; description: string; runtime_type: string; version_no: number
+  model_name: string; tool_names: string[]; team_ids: string[]
+}
+export interface Conversation { id: string; title: string; agent_id: string; agent_name: string; team_id: string; is_test: boolean; updated_at: string }
+export interface Message { id: string; seq: number; role: 'user' | 'assistant'; content: string; execution_id: string | null; created_at: string }
+export interface Execution {
+  id: string; conversation_id: string; user_message_id: string; agent_id: string; agent_name: string
+  agent_version_no: number; runtime_type: string; model_name: string; username: string; team_name: string
+  status: string; start_time: string | null; end_time: string | null; duration_ms: number | null
+  error_code: string | null; error_message: string | null; input_tokens: number; output_tokens: number
+  cancel_requested_at: string | null; terminated_at: string | null; created_at: string
+  result?: string | null; trace_id?: string | null; is_owner?: boolean; content_visible?: boolean
+}
+export interface ExecEvent { seq: number; event_type: string; payload: Record<string, unknown>; created_at: string }
+export interface ToolCallBrief {
+  id: string; tool_name: string; server_code: string; status: string
+  error_message: string | null; duration_ms: number | null; created_at: string; execution_id: string
+}
+export interface ToolCall extends ToolCallBrief { arguments: Record<string, unknown> | null; result: string | null }
+export interface ModelCall {
+  id: string; model_name: string; status: string; input_tokens: number; output_tokens: number
+  cache_read_tokens: number; cache_write_tokens: number; stop_reason: string | null
+  duration_ms: number | null; error_message: string | null; created_at: string
+}
+export interface Usage {
+  daily: { day: string; calls: number; input_tokens: number; output_tokens: number }[]
+  by_model: { name: string; calls: number; input_tokens: number; output_tokens: number; errors: number; avg_duration_ms: number | null }[]
+  by_agent: { name: string; calls: number; input_tokens: number; output_tokens: number }[]
+  executions: { status: string; count: number }[]
+  tools: { name: string; calls: number; failures: number }[]
+}

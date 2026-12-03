@@ -1,0 +1,10 @@
+# 开发与自动化测试用的数据库和 Redis，只监听本机。不要用于生产。
+name: aap-dev
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment: {POSTGRES_USER: aap, POSTGRES_PASSWORD: dev-only, POSTGRES_DB: aap}
+    ports: ["127.0.0.1:55432:5432"]
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:56379:6379"]

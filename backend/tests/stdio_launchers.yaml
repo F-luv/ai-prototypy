@@ -1,0 +1,7 @@
+launchers:
+  demo:
+    description: 测试用
+    command: ${TEST_PYTHON}
+    args: ["${TEST_DEMO_MCP}"]
+    cwd: /tmp
+    env: {DEMO_FLAG: "1"}

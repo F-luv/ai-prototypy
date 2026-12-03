@@ -1,0 +1,120 @@
+name: ai-agent-platform
+
+x-backend: &backend
+  image: ai-agent-platform/backend:${AAP_VERSION:-0.1.0}
+  build: { context: ., dockerfile: deployment/docker/backend.Dockerfile }
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:size=256m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment: &env
+    AAP_ENVIRONMENT: ${AAP_ENVIRONMENT:-production}
+    AAP_DATABASE_URL: postgresql+asyncpg://aap:${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}@postgres:5432/aap
+    AAP_REDIS_URL: redis://:${REDIS_PASSWORD:?请在 .env 设置 REDIS_PASSWORD}@redis:6379/0
+    AAP_ENCRYPTION_KEYS: ${AAP_ENCRYPTION_KEYS:?请在 .env 设置 AAP_ENCRYPTION_KEYS}
+    AAP_COOKIE_SECURE: ${AAP_COOKIE_SECURE:-true}
+    AAP_TRUSTED_PROXY: "true"
+    AAP_MODEL_EGRESS_HOSTS: ${AAP_MODEL_EGRESS_HOSTS:-api.anthropic.com,api.openai.com,api.deepseek.com}
+    AAP_MCP_EGRESS_HOSTS: ${AAP_MCP_EGRESS_HOSTS:-}
+    AAP_ALLOW_INSECURE_HTTP_HOSTS: ${AAP_ALLOW_INSECURE_HTTP_HOSTS:-}
+    AAP_STDIO_LAUNCHERS_FILE: /app/config/stdio_launchers.yaml
+    AAP_WORKER_CONCURRENCY: ${AAP_WORKER_CONCURRENCY:-4}
+    AAP_EXECUTION_TIMEOUT_SECONDS: ${AAP_EXECUTION_TIMEOUT_SECONDS:-900}
+    AAP_SESSION_TTL_SECONDS: ${AAP_SESSION_TTL_SECONDS:-28800}
+    AAP_LOGIN_MAX_FAILURES: ${AAP_LOGIN_MAX_FAILURES:-5}
+    AAP_LOGIN_LOCK_SECONDS: ${AAP_LOGIN_LOCK_SECONDS:-300}
+    AAP_LOGIN_ACCOUNT_MAX_FAILURES: ${AAP_LOGIN_ACCOUNT_MAX_FAILURES:-50}
+    AAP_LOGIN_SOURCE_MAX_ACCOUNTS: ${AAP_LOGIN_SOURCE_MAX_ACCOUNTS:-30}
+    AAP_WORKER_LEASE_SECONDS: ${AAP_WORKER_LEASE_SECONDS:-30}
+    AAP_CANCEL_GRACE_SECONDS: ${AAP_CANCEL_GRACE_SECONDS:-15}
+    AAP_APPROVAL_TIMEOUT_SECONDS: ${AAP_APPROVAL_TIMEOUT_SECONDS:-300}
+    AAP_TOOL_TIMEOUT_SECONDS: ${AAP_TOOL_TIMEOUT_SECONDS:-60}
+    AAP_MAX_TOOL_RESULT_CHARS: ${AAP_MAX_TOOL_RESULT_CHARS:-50000}
+    AAP_STREAM_TTL_SECONDS: ${AAP_STREAM_TTL_SECONDS:-3600}
+    AAP_TIMEZONE: ${AAP_TIMEZONE:-Asia/Shanghai}
+    AAP_LOG_LEVEL: ${AAP_LOG_LEVEL:-INFO}
+  volumes:
+    - ./deployment/config:/app/config:ro
+  networks: [data, egress]
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_USER: aap, POSTGRES_DB: aap, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}" }
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    networks: [data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U aap"], interval: 5s, timeout: 3s, retries: 20 }
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes --maxmemory-policy noeviction"]
+    environment: { REDIS_PASSWORD: "${REDIS_PASSWORD:?}" }
+    volumes: ["redisdata:/data"]
+    networks: [data]
+    healthcheck: { test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep -q PONG"], interval: 5s, timeout: 3s, retries: 20 }
+
+  # 一次性任务：升级数据库结构，写入基础数据，首次部署时创建管理员
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["sh", "-c", "alembic upgrade head && python -m app.bootstrap"]
+    environment:
+      <<: *env
+      AAP_ADMIN_USERNAME: ${AAP_ADMIN_USERNAME:-admin}
+      AAP_ADMIN_PASSWORD: ${AAP_ADMIN_PASSWORD:-}
+      AAP_ADMIN_FORCE_CHANGE: ${AAP_ADMIN_FORCE_CHANGE:-true}
+      AAP_ORG_NAME: ${AAP_ORG_NAME:-我的企业}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  backend:
+    <<: *backend
+    depends_on: &ready
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://127.0.0.1:8000/health/ready',timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    init: true
+    depends_on: *ready
+    stop_grace_period: ${AAP_WORKER_STOP_GRACE:-40s}
+    mem_limit: ${AAP_WORKER_MEMORY:-4g}
+    pids_limit: 1024
+    volumes:
+      - ./deployment/config:/app/config:ro
+      - claudedata:/data/claude
+    healthcheck:
+      test: ["CMD", "python", "-c", "import time;assert time.time()-float(open('/tmp/aap-worker-heartbeat').read())<30"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  frontend:
+    image: ai-agent-platform/frontend:${AAP_VERSION:-0.1.0}
+    build: { context: ., dockerfile: deployment/docker/frontend.Dockerfile }
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["${AAP_BIND:-127.0.0.1:8080}:8080"]
+    networks: [egress]
+    depends_on:
+      backend: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"], interval: 10s, timeout: 3s, retries: 6 }
+
+networks:
+  data: { internal: true }   # 数据库网络不通外网
+  egress: {}
+
+volumes:
+  pgdata:
+  redisdata:
+  claudedata:

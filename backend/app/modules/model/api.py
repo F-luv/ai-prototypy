@@ -1,0 +1,96 @@
+import uuid
+
+from fastapi import APIRouter
+
+from app.api.deps import Ctx, Db, PageNo, PageSize, require
+from app.core.errors import Forbidden
+from app.core.response import ApiResponse, Page, ok
+from app.modules.model import service
+from app.modules.model.schemas import (
+    DeploymentIn,
+    DeploymentOut,
+    DeploymentUpdate,
+    ProviderIn,
+    ProviderOut,
+    ProviderUpdate,
+    RouteIn,
+    RouteOut,
+    RouteUpdate,
+    TestResult,
+)
+
+router = APIRouter(prefix="/models", tags=["模型中心"])
+Manage = require("model:manage")
+
+
+@router.get("/providers", response_model=ApiResponse[Page[ProviderOut]], dependencies=[Manage])
+async def list_providers(db: Db, page: PageNo = 1, size: PageSize = 20, keyword: str = ""):
+    items, total = await service.list_providers(db, page, size, keyword)
+    return ok(Page(items=items, total=total, page=page, size=size))
+
+
+@router.post("/providers", response_model=ApiResponse[ProviderOut], dependencies=[Manage])
+async def create_provider(data: ProviderIn, ctx: Ctx, db: Db):
+    return ok(await service.create_provider(db, ctx, data))
+
+
+@router.patch("/providers/{provider_id}", response_model=ApiResponse[ProviderOut], dependencies=[Manage])
+async def update_provider(provider_id: uuid.UUID, data: ProviderUpdate, ctx: Ctx, db: Db):
+    return ok(await service.update_provider(db, ctx, provider_id, data))
+
+
+@router.delete("/providers/{provider_id}", response_model=ApiResponse[None], dependencies=[Manage])
+async def delete_provider(provider_id: uuid.UUID, ctx: Ctx, db: Db):
+    await service.delete_provider(db, ctx, provider_id)
+    return ok()
+
+
+@router.get("/deployments", response_model=ApiResponse[Page[DeploymentOut]], dependencies=[Manage])
+async def list_deployments(db: Db, page: PageNo = 1, size: PageSize = 20, keyword: str = "", status: str = ""):
+    items, total = await service.list_deployments(db, page, size, keyword, status)
+    return ok(Page(items=items, total=total, page=page, size=size))
+
+
+@router.post("/deployments", response_model=ApiResponse[DeploymentOut], dependencies=[Manage])
+async def create_deployment(data: DeploymentIn, ctx: Ctx, db: Db):
+    return ok(await service.create_deployment(db, ctx, data))
+
+
+@router.patch("/deployments/{deployment_id}", response_model=ApiResponse[DeploymentOut], dependencies=[Manage])
+async def update_deployment(deployment_id: uuid.UUID, data: DeploymentUpdate, ctx: Ctx, db: Db):
+    return ok(await service.update_deployment(db, ctx, deployment_id, data))
+
+
+@router.delete("/deployments/{deployment_id}", response_model=ApiResponse[None], dependencies=[Manage])
+async def delete_deployment(deployment_id: uuid.UUID, ctx: Ctx, db: Db):
+    await service.delete_deployment(db, ctx, deployment_id)
+    return ok()
+
+
+@router.post("/deployments/{deployment_id}/test", response_model=ApiResponse[TestResult], dependencies=[Manage])
+async def test_deployment(deployment_id: uuid.UUID, ctx: Ctx, db: Db):
+    return ok(TestResult.model_validate(await service.test_deployment(db, ctx, deployment_id)))
+
+
+@router.get("/routes", response_model=ApiResponse[list[RouteOut]])
+async def list_routes(ctx: Ctx, db: Db):
+    """模型管理员看全部；Agent 开发者只看启用的，用于绑定。"""
+    if not (ctx.has("model:manage") or ctx.has("agent:manage")):
+        raise Forbidden("没有权限执行此操作")
+    return ok(await service.list_routes(db, only_enabled=not ctx.has("model:manage")))
+
+
+@router.post("/routes", response_model=ApiResponse[RouteOut], dependencies=[Manage])
+async def create_route(data: RouteIn, ctx: Ctx, db: Db):
+    return ok(await service.create_route(db, ctx, data))
+
+
+@router.patch("/routes/{route_id}", response_model=ApiResponse[RouteOut], dependencies=[Manage])
+async def update_route(route_id: uuid.UUID, data: RouteUpdate, ctx: Ctx, db: Db):
+    return ok(await service.update_route(db, ctx, route_id, data))
+
+
+@router.delete("/routes/{route_id}", response_model=ApiResponse[None], dependencies=[Manage])
+async def delete_route(route_id: uuid.UUID, ctx: Ctx, db: Db):
+    await service.delete_route(db, ctx, route_id)
+    return ok()

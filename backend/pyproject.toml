@@ -1,0 +1,46 @@
+[project]
+name = "ai-agent-platform"
+version = "0.1.0"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "fastapi>=0.165,<1",
+  "uvicorn[standard]",
+  "pydantic>=2.14,<3",
+  "pydantic-settings>=2",
+  "sqlalchemy[asyncio]>=2.1,<3",
+  "asyncpg",
+  "alembic",
+  "redis>=5",
+  "argon2-cffi",
+  "cryptography",
+  "jsonschema",
+  "pyyaml",
+  "tzdata",
+  "anthropic>=2.16,<3",
+  "claude-agent-sdk>=0.2.189,<0.3",
+  "openai>=3.62,<4",
+  "mcp>=2.3,<3",
+]
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "ruff", "httpx2"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S"]
+ignore = ["B008", "S101"]
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "ASYNC", "E501"]
+"migrations/*" = ["E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+pythonpath = [".", ".."]

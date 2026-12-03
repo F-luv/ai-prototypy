@@ -1,0 +1,20 @@
+# 演示用：假模型服务和示例 MCP 工具，不需要任何真实密钥。不要用于正式环境。
+# docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+x-demo: &demo
+  image: ai-agent-platform/backend:${AAP_VERSION:-0.1.0}
+  volumes: ["./devtools:/app/devtools:ro"]
+  networks: [egress]
+x-hosts: &hosts
+  AAP_MODEL_EGRESS_HOSTS: fake-llm,api.anthropic.com,api.openai.com,api.deepseek.com
+  AAP_MCP_EGRESS_HOSTS: demo-mcp
+  AAP_ALLOW_INSECURE_HTTP_HOSTS: fake-llm,demo-mcp
+services:
+  backend: { environment: *hosts }
+  worker: { environment: *hosts }
+  fake-llm:
+    <<: *demo
+    command: ["uvicorn", "devtools.fake_llm:app", "--host", "0.0.0.0", "--port", "9000", "--log-level", "warning"]
+  demo-mcp:
+    <<: *demo
+    command: ["python", "devtools/demo_mcp.py", "--http", "9100", "--host", "0.0.0.0"]
+    environment: { DEMO_MCP_TOKEN: demo-token-for-local-only }

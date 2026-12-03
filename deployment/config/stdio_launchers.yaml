@@ -1,0 +1,11 @@
+# STDIO MCP 启动项。只有能登录服务器的运维可以改这个文件，网页和接口都不能改。
+# command 必须是绝对路径；cwd 必须存在；env 只会传这里写明的变量，平台自身的密钥不会传下去。
+#
+# launchers:
+#   demo:
+#     description: 示例工具
+#     command: /app/.venv/bin/python
+#     args: ["/app/devtools/demo_mcp.py"]
+#     cwd: /tmp
+#     env: {}
+launchers: {}

@@ -1,0 +1,32 @@
+:root {
+  --bg: #f4f6f8; --panel: #ffffff; --panel-2: #f8fafb; --line: #e2e7ec; --text: #17212b; --muted: #65737f;
+  --accent: #0b6e6e; --accent-soft: #e3f1f0; --danger: #b93a32; --code-bg: #f2f5f7;
+  --nav-bg: #10242b; --nav-text: #b9c9ce; --nav-active: #1c3a43;
+  --el-color-primary: #0b6e6e; --el-color-primary-light-3: #4a9797; --el-color-primary-light-5: #80b5b5;
+  --el-color-primary-light-7: #b3d3d3; --el-color-primary-light-8: #cde2e2; --el-color-primary-light-9: #e7f1f1;
+  --el-color-primary-dark-2: #085858; --el-border-radius-base: 6px;
+}
+html.dark {
+  --bg: #0f1518; --panel: #172024; --panel-2: #1c272c; --line: #2b383e; --text: #e3eaed; --muted: #93a3aa;
+  --accent: #4db6b0; --accent-soft: #17383a; --danger: #f0827a; --code-bg: #10181b; --nav-bg: #0b1215; --nav-active: #1a2b31;
+  --el-color-primary: #3a9f9a; --el-color-primary-light-9: #17302f; --el-color-primary-light-8: #1b3a39;
+  --el-color-primary-light-7: #204644; --el-color-primary-light-5: #2a615e; --el-color-primary-light-3: #328480;
+  --el-color-primary-dark-2: #62b8b3; --el-bg-color: #172024; --el-bg-color-overlay: #1c272c; --el-fill-color-blank: #172024;
+}
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 14px/1.6 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+code, pre, .mono { font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace; }
+.muted { color: var(--muted); }
+.mono { font-size: 12.5px; }
+.page { padding: 20px 24px; height: 100%; overflow: auto; }
+.page-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; }
+.page-head h1 { font-size: 18px; margin: 0; font-weight: 600; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+.toolbar { display: flex; gap: 8px; margin-bottom: 12px; align-items: center; flex-wrap: wrap; }
+.toolbar .grow { flex: 1; }
+.pager { display: flex; justify-content: flex-end; margin-top: 12px; }
+.json { background: var(--code-bg); border-radius: 6px; padding: 10px; margin: 0; overflow: auto; max-height: 320px; font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+.el-table { --el-table-header-bg-color: var(--panel-2); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
