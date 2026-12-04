@@ -39,7 +39,9 @@ AAP_WORKER_CONCURRENCY=2
 END
     )
   fi
-  dc up -d --build --wait backend worker frontend demo-mcp
+  # 先打包再启动。migrate、worker、demo-mcp 和 backend 共用一个镜像，没打包好就启动会去网上拉，然后失败
+  dc build backend frontend
+  dc up -d --no-build --wait backend worker frontend demo-mcp
   URL=http://$(value AAP_BIND)
   AAP_ADMIN_PASSWORD=$(value AAP_ADMIN_PASSWORD) python3 devtools/seed_real_model.py "$URL"
   echo "已启动：$URL"
@@ -66,7 +68,10 @@ leak)
 down)
   need_env
   dc down -v
-  docker image rm "ai-agent-platform/backend:$TAG" "ai-agent-platform/frontend:$TAG"
+  # 启动失败时镜像可能还没打包出来，有才删
+  for image in "ai-agent-platform/backend:$TAG" "ai-agent-platform/frontend:$TAG"; do
+    if docker image inspect "$image" >/dev/null 2>&1; then docker image rm "$image"; fi
+  done
   rm "$ENV_FILE"
   echo "已删除。请到 Claude 和 DeepSeek 后台把测试用的 API Key 也停用"
   ;;

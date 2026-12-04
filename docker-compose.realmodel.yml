@@ -10,6 +10,7 @@ services:
   worker: { environment: *hosts }
   demo-mcp:
     image: ai-agent-platform/backend:${AAP_VERSION:?}
+    pull_policy: never # 只用本机打包的，不去网上拉
     volumes: ["./devtools:/app/devtools:ro"]
     networks: [egress]
     command: ["python", "devtools/demo_mcp.py", "--http", "9100", "--host", "0.0.0.0"]

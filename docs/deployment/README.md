@@ -74,10 +74,12 @@ scripts/real-model-env.sh password   # 看管理员账号和密码
 
 在另一台电脑上测：
 
-- 需要 Git、较新的 Docker（在 Docker 29.5、Compose 5.8 上测过）、openssl、python3。Windows 请在 WSL2 里运行。
+- 需要 Git、较新的 Docker（在 Docker 29、Compose 5.1.4 和 5.8.1 上测过）、openssl、python3。Windows 请在 WSL2 里运行。
 - 代码要放在用户目录下。放在 `/tmp` 时，Docker 可能看不到文件，示例工具会启动失败。
 - `.env`、`.env.real-model`、数据库、镜像和数据卷都不用拷，`up` 会在本机重新生成。
 - 打包时要能访问 docker.io、ghcr.io、PyPI 和 npm。
+- `up` 会先在本机打包两个项目镜像，再启动服务。项目镜像只在本机，不会去网上拉。
+- 启动失败时，先看最早的一条报错，解决后再运行 `up`。想重来就先运行 `down`，半成品也能清理。
 - 模型只能直连，不走代理。代理软件把域名解析成 198.18.x.x 时会被拒绝。
 - 18090 端口被占用时，改 `.env.real-model` 里的 `AAP_BIND`，再运行一次 `up`。
 
