@@ -30,6 +30,21 @@ async def get_own(db: AsyncSession, ctx: AccessContext, conversation_id: uuid.UU
     return c
 
 
+async def require_writable(db: AsyncSession, c: Conversation, *, lock: bool) -> None:
+    """改会话（发消息、重新执行、改标题、删除）前调用：Agent 归档后，会话只能看。取消任务不走这里。
+
+    lock=True（改标题、删除）：先锁会话行，再对 Agent 行加共享锁，和归档排队。
+    lock=False（发消息、重新执行）：只读状态不加锁。调试接下来会自己锁住 Agent 再查一次；
+    这里再加共享锁的话，两个人同时调试同一个 Agent 会互相等。普通会话开跑前 Worker 还会再查。
+    加锁顺序固定为“会话 → Agent”。"""
+    stmt = select(AgentDefinition.status).where(AgentDefinition.id == c.agent_id)
+    if lock:
+        await db.execute(select(Conversation.id).where(Conversation.id == c.id).with_for_update())
+        stmt = stmt.with_for_update(read=True)
+    if await db.scalar(stmt) == "archived":
+        raise Conflict("Agent 已归档，会话只能查看，不能发消息、重新执行、改标题或删除", code="AGENT_ARCHIVED")
+
+
 async def to_out(db: AsyncSession, rows: list[Conversation]) -> list[ConversationOut]:
     ids = {r.agent_id for r in rows}
     stmt = select(AgentDefinition.id, AgentDefinition.name).where(AgentDefinition.id.in_(ids))
@@ -77,6 +92,7 @@ async def create_test(db: AsyncSession, ctx: AccessContext, agent_id: uuid.UUID)
 
 async def rename(db: AsyncSession, ctx: AccessContext, conversation_id: uuid.UUID, title: str) -> Conversation:
     c = await get_own(db, ctx, conversation_id)
+    await require_writable(db, c, lock=True)
     c.title = title
     await db.commit()
     return c
@@ -84,6 +100,7 @@ async def rename(db: AsyncSession, ctx: AccessContext, conversation_id: uuid.UUI
 
 async def remove(db: AsyncSession, ctx: AccessContext, conversation_id: uuid.UUID) -> None:
     c = await get_own(db, ctx, conversation_id)
+    await require_writable(db, c, lock=True)
     active = await db.scalar(
         select(Execution.id).where(Execution.conversation_id == c.id, Execution.status.in_(states.ACTIVE))
     )
@@ -102,7 +119,9 @@ async def messages(db: AsyncSession, ctx: AccessContext, conversation_id: uuid.U
 
 async def _version_for(db: AsyncSession, ctx: AccessContext, c: Conversation) -> AgentVersion:
     if c.is_test:
-        a = await agents.get_managed(db, ctx, c.agent_id)
+        # 锁住 Agent：检查草稿、生成调试版本、建执行记录在同一个事务里，
+        # 和改草稿、发布、归档、删除排队，不会拿旧草稿生成调试版本
+        a = await agents.get_managed(db, ctx, c.agent_id, lock=True)
         agents.require_editable(a)
         # 调试要真的调用模型，所以按“调试”检查当前草稿（没密钥算错误）
         (await checks.check_draft(db, ctx, a, need_key=True)).raise_if_failed("调试")
@@ -153,6 +172,7 @@ async def send(
 ) -> tuple[Message, Execution]:
     c = await get_own(db, ctx, conversation_id)
     await _lock_idle(db, c)
+    await require_writable(db, c, lock=False)
     last = await db.scalar(select(func.max(Message.seq)).where(Message.conversation_id == c.id))
     if not last and c.title == "新会话":
         c.title = content.strip().splitlines()[0][:40]
@@ -166,6 +186,7 @@ async def rerun(db: AsyncSession, ctx: AccessContext, conversation_id: uuid.UUID
     """重新执行最后一条用户消息。旧回答保留在数据库里，但不再显示，也不进入上下文。"""
     c = await get_own(db, ctx, conversation_id)
     await _lock_idle(db, c)
+    await require_writable(db, c, lock=False)
     m = await db.scalar(
         select(Message)
         .where(Message.conversation_id == c.id, Message.role == "user", ~Message.superseded)

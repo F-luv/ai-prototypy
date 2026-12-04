@@ -96,7 +96,8 @@ async def test_archive_blocks_everything_but_reading(plat, as_user, worker):
     assert await status_of(plat, a["id"]) == "archived"
     # 用户：历史还能看，不能再发消息、不能新建会话
     assert len(await alice.get(f"/conversations/{c}/messages")) == 2
-    await alice.post(f"/conversations/{c}/messages", {"content": "还在吗"}, expect=404)
+    r = await alice.post(f"/conversations/{c}/messages", {"content": "还在吗"}, expect=409)
+    assert r["code"] == "AGENT_ARCHIVED"
     await alice.post("/conversations", {"agent_id": a["id"], "team_id": plat.team_a}, expect=404)
     # 管理：不能编辑、发布、调试、启用、删除
     for method, path, body in (

@@ -421,3 +421,146 @@ async def test_queued_debug_task_rechecks_before_runtime(plat, as_user, db, star
         await revoke_common(plat, user, change, plat.team_a, debug=True)
     await run_queued()
     await stopped_before_runtime(plat, db, eid, code, started, version_id)
+
+
+# ---- SC-001：归档后的历史会话只读 ----
+
+
+async def test_archived_conversation_is_read_only(plat, as_user, worker):
+    """归档后：本人还能看会话、消息、执行记录；不能发消息、重新执行、改标题、删除。
+    管理员照样看不到别人的会话内容。取消归档后按启停规则处理。"""
+    alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
+    a = await plat.published()
+    c = await start(alice, a["id"], plat.team_a)
+    done = await ask(alice, c, "你好")
+    assert done["status"] == "COMPLETED"
+    await plat.admin.post(f"/agents/{a['id']}/archive")
+
+    assert len(await alice.get(f"/conversations/{c}/messages")) == 2
+    assert c in {x["id"] for x in (await alice.get("/conversations"))["items"]}
+    assert (await alice.get(f"/executions/{done['id']}"))["status"] == "COMPLETED"
+    for method, path, body in (
+        ("PATCH", f"/conversations/{c}", {"title": "新标题"}),
+        ("DELETE", f"/conversations/{c}", None),
+        ("POST", f"/conversations/{c}/messages", {"content": "还在吗"}),
+        ("POST", f"/conversations/{c}/rerun", {}),
+    ):
+        r = await alice.call(method, path, json=body, expect=409)
+        assert r["code"] == "AGENT_ARCHIVED", path
+    after = next(x for x in (await alice.get("/conversations"))["items"] if x["id"] == c)
+    assert after["title"] != "新标题"
+    await plat.admin.get(f"/conversations/{c}/messages", expect=404)
+
+    # 取消归档后是停用的：标题能改、能删，但不能发消息；启用后才能发
+    await plat.admin.post(f"/agents/{a['id']}/unarchive")
+    await alice.patch(f"/conversations/{c}", {"title": "新标题"})
+    await alice.post(f"/conversations/{c}/messages", {"content": "还在吗"}, expect=404)
+    await plat.admin.post(f"/agents/{a['id']}/enable")
+    assert (await ask(alice, c, "还在吗"))["status"] == "COMPLETED"
+
+
+async def test_archived_debug_conversation_is_read_only(plat):
+    a = await plat.agent()
+    c = (await plat.admin.post("/conversations/test", {"agent_id": a["id"]}))["id"]
+    await publish(plat.admin, a["id"])
+    await plat.admin.post(f"/agents/{a['id']}/archive")
+    for method, path, body in (
+        ("PATCH", f"/conversations/{c}", {"title": "x"}),
+        ("DELETE", f"/conversations/{c}", None),
+    ):
+        assert (await plat.admin.call(method, path, json=body, expect=409))["code"] == "AGENT_ARCHIVED"
+
+
+async def test_archive_does_not_block_cancelling_a_task(plat, as_user):
+    """归档前已经排队的任务，本人仍然可以取消。"""
+    alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
+    a = await plat.published()
+    eid = await send(alice, await start(alice, a["id"], plat.team_a), "你好")
+    await plat.admin.post(f"/agents/{a['id']}/archive")
+    await alice.post(f"/executions/{eid}/cancel", {})
+    assert (await alice.get(f"/executions/{eid}"))["status"] == "CANCELLED"
+
+
+async def test_rename_waits_for_archive_in_progress(plat, as_user):
+    """有人正在归档（锁住了 Agent），这时改标题要等它结束，然后按“已归档”拒绝。"""
+    alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
+    a = await plat.published()
+    c = await start(alice, a["id"], plat.team_a)
+    conn = await raw()
+    try:
+        tx = conn.transaction()
+        await tx.start()
+        aid = uuid.UUID(a["id"])
+        await conn.execute("select id from agent_definition where id = $1 for update", aid)
+        await conn.execute("update agent_definition set status = 'archived', archived_at = now() where id = $1", aid)
+        rename = asyncio.create_task(alice.patch(f"/conversations/{c}", {"title": "新标题"}, expect=409))
+        await asyncio.sleep(0.5)
+        assert not rename.done(), "改标题要等归档结束"
+        await tx.commit()
+        assert (await rename)["code"] == "AGENT_ARCHIVED"
+    finally:
+        await conn.close()
+
+
+# ---- SC-002：调试快照和草稿修改、归档、删除、发布排队 ----
+
+
+async def count_versions(db, agent_id, kind):
+    return await db.scalar(
+        text("select count(*) from agent_version where agent_id = :a and kind = :k"), {"a": agent_id, "k": kind}
+    )
+
+
+@pytest.mark.parametrize("change", ["draft", "archive", "delete", "publish"])
+async def test_debug_snapshot_waits_for_agent_change_in_progress(plat, db, change):
+    """调试时，检查草稿、生成调试版本、建执行记录，要和同一个 Agent 的其他改动排队。
+    另一边先锁住 Agent 改了东西，调试要等它提交，再按改完的状态处理。"""
+    _, nokey = await new_model(plat, "nokey", key=False)
+    a = await plat.agent()
+    if change == "archive":
+        await publish(plat.admin, a["id"])
+    c = (await plat.admin.post("/conversations/test", {"agent_id": a["id"]}))["id"]
+    aid = uuid.UUID(a["id"])
+    expect = {"draft": 400, "archive": 409, "delete": 404, "publish": 200}[change]
+    conn = await raw()
+    try:
+        tx = conn.transaction()
+        await tx.start()
+        await conn.execute("select id from agent_definition where id = $1 for update", aid)
+        if change == "draft":  # 草稿改绑到没有 API Key 的模型
+            await conn.execute("update agent_model_binding set model_route_id = $1 where agent_id = $2",
+                               uuid.UUID(nokey["id"]), aid)  # fmt: skip
+        elif change == "archive":
+            await conn.execute(
+                "update agent_definition set status = 'archived', archived_at = now() where id = $1", aid
+            )
+        elif change == "delete":
+            await conn.execute("update agent_definition set status = 'deleted', code = 'del-race' where id = $1", aid)
+        else:  # 第一次发布
+            v = await conn.fetchval(NEW_VERSION.replace(", 2,", ", 1,"), aid, uuid.UUID(plat.routes["generic"]))
+            await conn.execute(
+                "update agent_definition set current_version_id = $1, status = 'disabled' where id = $2", v, aid
+            )
+        debug = asyncio.create_task(plat.admin.post(f"/conversations/{c}/messages", {"content": "你好"}, expect=expect))
+        await asyncio.sleep(0.5)
+        assert not debug.done(), "调试要等另一边结束"
+        await tx.commit()
+        r = await debug
+    finally:
+        await conn.close()
+    if change == "draft":
+        assert r["code"] == "AGENT_CHECK_FAILED"
+    elif change == "archive":
+        assert r["code"] == "AGENT_ARCHIVED"
+    assert await count_versions(db, a["id"], "test") == (1 if change == "publish" else 0), "被拒绝时不留调试版本"
+
+
+async def test_two_people_debugging_the_same_agent_do_not_block_each_other(plat, as_user):
+    """两个开发者同时调试同一个 Agent：排队完成，不会互相等死。"""
+    dev = await as_user("dev", "agent_developer", plat.team_a, admin=plat.admin)
+    a = await plat.agent()
+    convs = [(u, (await u.post("/conversations/test", {"agent_id": a["id"]}))["id"]) for u in (plat.admin, dev)]
+    sends = [u.post(f"/conversations/{c}/messages", {"content": "你好"}) for u, c in convs]
+    async with asyncio.timeout(20):
+        done = await asyncio.gather(*sends)
+    assert all(d["execution"]["status"] == "QUEUED" for d in done)
