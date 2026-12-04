@@ -47,6 +47,7 @@ class AgentOut(Schema):
     status: str
     current_version_id: uuid.UUID | None
     current_version_no: int | None = None
+    archived_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     model_route_id: uuid.UUID | None = None

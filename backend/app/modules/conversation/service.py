@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.context import trace_id_var
 from app.core.errors import BadRequest, Concealed, Conflict
 from app.db.query import like, paginate
-from app.modules.agent import access
+from app.modules.agent import access, checks
 from app.modules.agent import service as agents
 from app.modules.agent.models import AgentDefinition, AgentVersion
 from app.modules.audit import service as audit
@@ -64,6 +64,7 @@ async def create(
 async def create_test(db: AsyncSession, ctx: AccessContext, agent_id: uuid.UUID) -> Conversation:
     """草稿测试会话，只有能管理这个 Agent 的人能建。"""
     a = await agents.get_managed(db, ctx, agent_id)
+    agents.require_editable(a)
     c = Conversation(
         title=f"测试：{a.name}", agent_id=a.id, team_id=a.team_id, user_id=ctx.user_id, is_test=True,
         created_by=ctx.user_id,
@@ -101,7 +102,11 @@ async def messages(db: AsyncSession, ctx: AccessContext, conversation_id: uuid.U
 
 async def _version_for(db: AsyncSession, ctx: AccessContext, c: Conversation) -> AgentVersion:
     if c.is_test:
-        return await agents.snapshot(db, ctx, await agents.get_managed(db, ctx, c.agent_id), "test")
+        a = await agents.get_managed(db, ctx, c.agent_id)
+        agents.require_editable(a)
+        # 调试要真的调用模型，所以按“调试”检查当前草稿（没密钥算错误）
+        (await checks.check_draft(db, ctx, a, need_key=True)).raise_if_failed("调试")
+        return await agents.snapshot(db, ctx, a, "test")
     a = await access.require_usable(db, ctx, c.agent_id, c.team_id)
     version = await db.get(AgentVersion, a.current_version_id)
     if version is None:

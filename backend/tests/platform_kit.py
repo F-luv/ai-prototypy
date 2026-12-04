@@ -31,8 +31,10 @@ class Platform:
         return a
 
     async def published(self, runtime="generic", tools=(), **kw):
+        """发布并启用。第一次发布后默认是停用的。"""
         a = await self.agent(runtime, tools, **kw)
         a["version"] = await self.admin.post(f"/agents/{a['id']}/publish", {})
+        await self.admin.post(f"/agents/{a['id']}/enable")
         return a
 
 
@@ -51,6 +53,7 @@ async def build(admin, fake_llm, demo_mcp) -> Platform:
                 "name": runtime,
                 "model_name": "claude-opus-5-5" if runtime == "claude" else "deepseek-chat",
                 "scope": "global",
+                "capabilities": ["tools", "streaming"],  # 假模型都支持
             },
         )
         r = await admin.post("/models/routes", {"code": runtime, "name": runtime, "deployment_id": d["id"]})

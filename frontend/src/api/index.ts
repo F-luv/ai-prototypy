@@ -74,8 +74,11 @@ export const agentApi = {
   update: (id: string, d: P) => put<T.Agent>(`/agents/${id}`, d),
   remove: (id: string) => del(`/agents/${id}`),
   publish: (id: string, release_note: string) => post<T.AgentVersion>(`/agents/${id}/publish`, { release_note }),
+  check: (id: string) => get<T.AgentCheck>(`/agents/${id}/check`),
   enable: (id: string) => post(`/agents/${id}/enable`),
   disable: (id: string) => post(`/agents/${id}/disable`),
+  archive: (id: string) => post(`/agents/${id}/archive`),
+  unarchive: (id: string) => post(`/agents/${id}/unarchive`),
   versions: (id: string) => get<T.AgentVersion[]>(`/agents/${id}/versions`),
 }
 export const chatApi = {

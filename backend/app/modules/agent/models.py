@@ -1,16 +1,36 @@
 import uuid
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import AuditedMixin, Base, IdMixin
+
+# Agent 的状态。draft：没发布过；enabled / disabled：能用 / 不能用；archived：不能用、不能改，历史保留；
+# deleted：没发布过的草稿被删掉。发布到第几版另外看 current_version_id，和能不能用分开
+STATUSES = ("draft", "enabled", "disabled", "archived", "deleted")
 
 
 class AgentDefinition(AuditedMixin, Base):
     """Agent 定义：可编辑的草稿。发布后运行的是 AgentVersion。"""
 
     __tablename__ = "agent_definition"
+    __table_args__ = (
+        CheckConstraint(f"status in {STATUSES}", name="ck_agent_definition_status"),
+        CheckConstraint("runtime_type in ('claude','generic')", name="ck_agent_definition_runtime_type"),
+        CheckConstraint(
+            "permission_policy in ('tool_default','confirm_all','no_tools')",
+            name="ck_agent_definition_permission_policy",
+        ),
+        CheckConstraint(
+            "(status in ('draft','deleted')) = (current_version_id is null)",
+            name="ck_agent_definition_version_matches_status",
+        ),
+        CheckConstraint(
+            "(status = 'archived') = (archived_at is not null)", name="ck_agent_definition_archived_fields"
+        ),
+    )
     team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sys_team.id"), index=True)
     code: Mapped[str] = mapped_column(String(50), unique=True)
     name: Mapped[str] = mapped_column(String(100))
@@ -23,6 +43,8 @@ class AgentDefinition(AuditedMixin, Base):
     current_version_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("agent_version.id", use_alter=True, name="fk_agent_definition_current_version")
     )
+    archived_at: Mapped[datetime | None] = mapped_column()
+    archived_by: Mapped[uuid.UUID | None] = mapped_column()
 
 
 class AgentVersion(IdMixin, Base):

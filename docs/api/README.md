@@ -88,6 +88,9 @@
 | POST | `/api/v1/agents/{agent_id}/publish` |
 | POST | `/api/v1/agents/{agent_id}/disable` |
 | POST | `/api/v1/agents/{agent_id}/enable` |
+| GET | `/api/v1/agents/{agent_id}/check` |
+| POST | `/api/v1/agents/{agent_id}/archive` |
+| POST | `/api/v1/agents/{agent_id}/unarchive` |
 | GET | `/api/v1/agents/{agent_id}/versions` |
 
 ## 会话

@@ -281,7 +281,9 @@ async def test_claude_process_never_gets_real_key(plat, worker, as_user, monkeyp
     monkeypatch.setenv("AAP_FAKE_SECRET", "platform-secret-value")
     alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
     with upstream() as up:
-        _, d = await model(plat.admin, up.url, "anthropic", key="sk-real-key-000001", max_output_tokens=4321)
+        _, d = await model(
+            plat.admin, up.url, "anthropic", key="sk-real-key-000001", max_output_tokens=4321, capabilities=["tools"]
+        )
         await plat.admin.patch(f"/models/routes/{plat.routes['claude']}", {"deployment_id": d["id"]})
         a = await plat.published("claude", ["add"])
         c = await start(alice, a["id"], plat.team_a)
@@ -469,10 +471,10 @@ async def test_moving_route_cannot_bypass_grant_and_keeps_history(plat, worker, 
     old = await ask(alice, c, "你好")
     p = await provider(plat.admin, "https://api.deepseek.com")
     d = await plat.admin.post("/models/deployments", {"provider_id": p["id"], "name": "新", "model_name": "secret"})
-    await plat.admin.patch(f"/models/routes/{plat.routes['generic']}", {"deployment_id": d["id"]})
-    for path, body in (("messages", {"content": "x"}), ("rerun", {})):
-        r = await alice.post(f"/conversations/{c}/{path}", body, expect=400)
-        assert r["code"] == "MODEL_NOT_GRANTED"
+    # 2.3.1 起：甲队在用这条路由却没有新模型的授权，换路由直接被拒绝，不会等到发消息才失败
+    r = await plat.admin.patch(f"/models/routes/{plat.routes['generic']}", {"deployment_id": d["id"]}, expect=409)
+    assert r["code"] == "ROUTE_TEAMS_NOT_GRANTED"
+    assert (await ask(alice, c, "还在吗"))["model_id"] == old["model_id"]
     # 换路由、改显示名后，旧记录仍指向当时的模型和当时的实际名称
     await plat.admin.patch(f"/models/deployments/{old['model_id']}", {"name": "改过的显示名"})
     now = await alice.get(f"/executions/{old['id']}")
@@ -498,7 +500,10 @@ async def test_grant_is_enforced_everywhere(limited, worker, as_user):
     plat, grant = limited
     alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
     bob = await as_user("bob", "member", plat.team_b, admin=plat.admin)
+    # 2.3.1 起：共享给没有模型授权的团队会被拒绝，所以先给乙队授权、共享，再收回乙队的模型授权
+    await grant(plat.team_a, plat.team_b)
     a = await plat.published(grant_team_ids=[plat.team_b])
+    await grant(plat.team_a)
     c = await start(alice, a["id"], plat.team_a)
     assert (await ask(alice, c, "你好"))["status"] == "COMPLETED"
     # 乙队有 Agent 授权，但没有模型授权
@@ -509,11 +514,11 @@ async def test_grant_is_enforced_everywhere(limited, worker, as_user):
     await grant()
     for path, body in ((f"/conversations/{c}/messages", {"content": "x"}), (f"/conversations/{c}/rerun", {})):
         assert (await alice.post(path, body, expect=400))["code"] == "MODEL_NOT_GRANTED"
-    for method, path, body in (
-        ("POST", f"/agents/{a['id']}/publish", {}),
-        ("PUT", f"/agents/{a['id']}", a["_body"]),
-    ):
-        assert (await plat.admin.call(method, path, json=body, expect=400))["code"] == "MODEL_NOT_GRANTED"
+    # 发布走统一检查，错误码是 AGENT_CHECK_FAILED，原因在 details 里
+    r = await plat.admin.post(f"/agents/{a['id']}/publish", {}, expect=400)
+    assert r["code"] == "AGENT_CHECK_FAILED" and "MODEL_NOT_GRANTED" in {e["code"] for e in r["details"]["errors"]}
+    r = await plat.admin.put(f"/agents/{a['id']}", a["_body"] | {"grant_team_ids": []}, expect=400)
+    assert r["code"] == "MODEL_NOT_GRANTED"
     t = await plat.admin.post("/conversations/test", {"agent_id": a["id"]})
     await plat.admin.post(f"/conversations/{t['id']}/messages", {"content": "x"}, expect=400)
     # 历史对话还在，重新授权后恢复

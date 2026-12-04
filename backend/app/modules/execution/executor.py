@@ -12,6 +12,7 @@ from sqlalchemy import func, select, update
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.session import get_sessionmaker
+from app.modules.agent import access
 from app.modules.agent.models import AgentDefinition, AgentVersion
 from app.modules.capability.approval import UserApproval
 from app.modules.capability.gateway import ToolGateway
@@ -185,11 +186,24 @@ class ExecutionRunner:
             in_team = await organization.is_active_member(db, e.team_id, e.user_id) or (
                 conv.is_test and permission.ADMIN in perms and await organization.is_active_team(db, e.team_id)
             )
+            # 这些都在调用模型之前查完，任何一项不满足都不会发出模型请求
             if not account or not account.is_active or "agent:use" not in perms or not in_team:
                 raise AppError("用户已没有权限", code="FORBIDDEN")
-            if agent.status != "published" and not conv.is_test:
-                raise AppError("Agent 已停用", code="AGENT_DISABLED")
+            if conv.is_test:
+                # 调试：和接口用同一条规则，要能管理这个 Agent（归属团队成员加开发权限，或平台管理员）。
+                # 被共享使用的团队不算。归档或删除后不能再调试
+                if "agent:manage" not in perms:
+                    raise AppError("已经没有调试这个 Agent 的权限", code="FORBIDDEN")
+                if agent.status in ("archived", "deleted"):
+                    raise AppError("Agent 已归档", code="AGENT_DISABLED")
+            else:
+                if agent.status != "enabled":
+                    raise AppError("Agent 已停用", code="AGENT_DISABLED")
+                if not await db.scalar(select(access.granted(agent.id, e.team_id))):
+                    raise AppError("这个团队已经没有这个 Agent 的授权", code="AGENT_NOT_GRANTED")
             version = await db.get(AgentVersion, e.agent_version_id)
+            if not await models.route_enabled(db, version.model_route_id):
+                raise AppError("Agent 绑定的模型路由已停用", code="MODEL_DISABLED")
             history, user_input, resume = await load_history(db, e)
             model = await models.resolve_for_runtime(db, e.model_id, e.team_id)
         gateway = ToolGateway(e.id, e.team_id, version, self.recorder, UserApproval(self.recorder, self.worker_id))

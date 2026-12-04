@@ -58,6 +58,22 @@ async def enable(agent_id: uuid.UUID, ctx: Ctx, db: Db):
     return ok(await service.set_enabled(db, ctx, agent_id, True))
 
 
+@router.get("/{agent_id}/check", response_model=ApiResponse[dict], dependencies=[Manage])
+async def check(agent_id: uuid.UUID, ctx: Ctx, db: Db):
+    """发布前检查：草稿能不能发布，线上版本能不能启用。只读。"""
+    return ok(await service.check(db, ctx, agent_id))
+
+
+@router.post("/{agent_id}/archive", response_model=ApiResponse[AgentOut], dependencies=[Manage])
+async def archive(agent_id: uuid.UUID, ctx: Ctx, db: Db):
+    return ok(await service.archive(db, ctx, agent_id))
+
+
+@router.post("/{agent_id}/unarchive", response_model=ApiResponse[AgentOut], dependencies=[Manage])
+async def unarchive(agent_id: uuid.UUID, ctx: Ctx, db: Db):
+    return ok(await service.unarchive(db, ctx, agent_id))
+
+
 @router.get("/{agent_id}/versions", response_model=ApiResponse[list[VersionOut]], dependencies=[Manage])
 async def versions(agent_id: uuid.UUID, ctx: Ctx, db: Db):
     return ok([VersionOut.model_validate(v) for v in await service.list_versions(db, ctx, agent_id)])

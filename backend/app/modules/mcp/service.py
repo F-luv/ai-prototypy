@@ -10,6 +10,7 @@ from app.core.crypto import get_cipher, mask_secret
 from app.core.egress import check_mcp_url
 from app.core.errors import AppError, BadRequest, Conflict, NotFound, UpstreamError
 from app.db.query import like, paginate
+from app.modules.agent import public as agents
 from app.modules.audit import service as audit
 from app.modules.capability.models import ToolDefinition
 from app.modules.mcp.models import McpServer
@@ -104,8 +105,15 @@ async def update_server(db: AsyncSession, ctx: AccessContext, server_id: uuid.UU
 
 
 async def delete_server(db: AsyncSession, ctx: AccessContext, server_id: uuid.UUID) -> None:
-    s = await get_server(db, server_id)
-    await db.delete(s)  # 有 Agent 绑定其工具时，外键会阻止删除
+    # 先锁服务和它的工具：正在绑定或发布这些工具的 Agent 做完以后才检查，之后也不会有人新绑上
+    s = await db.scalar(select(McpServer).where(McpServer.id == server_id).with_for_update())
+    if not s:
+        raise NotFound("MCP 服务不存在")
+    tools = set(await db.scalars(select(ToolDefinition.id).where(ToolDefinition.server_id == s.id).with_for_update()))
+    if users := await agents.users_of(db, tool_ids=tools):
+        raise agents.in_use(ctx, users, f"MCP 服务 {s.name} 的工具")
+    await agents.forget_deleted(db, tool_ids=tools)
+    await db.delete(s)
     audit.record(db, ctx, "mcp_server.delete", "mcp_server", server_id, code=s.code)
     await db.commit()
 

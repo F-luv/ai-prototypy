@@ -6,6 +6,7 @@ from sqlalchemy.sql import ColumnElement
 
 from app.core.errors import BadRequest, Conflict, NotFound
 from app.db.query import like, paginate
+from app.modules.agent import public as agents
 from app.modules.audit import service as audit
 from app.modules.organization import public as organization
 from app.modules.permission.context import AccessContext
@@ -88,9 +89,13 @@ async def update_skill(db: AsyncSession, ctx: AccessContext, skill_id: uuid.UUID
 
 
 async def delete_skill(db: AsyncSession, ctx: AccessContext, skill_id: uuid.UUID) -> None:
-    s = await db.get(SkillDefinition, skill_id)
+    # 锁住 Skill：正在绑定或发布它的 Agent 做完以后才检查，检查完到删除之间也不会有人新绑上
+    s = await db.scalar(select(SkillDefinition).where(SkillDefinition.id == skill_id).with_for_update())
     if not s:
         raise NotFound("Skill 不存在")
+    if users := await agents.users_of(db, skill_ids={s.id}):
+        raise agents.in_use(ctx, users, f"Skill {s.name}")
+    await agents.forget_deleted(db, skill_ids={s.id})
     await db.delete(s)
     audit.record(db, ctx, "skill.delete", "skill", skill_id, code=s.code)
     await db.commit()
@@ -101,9 +106,14 @@ async def options_for_team(db: AsyncSession, team_id: uuid.UUID) -> list[SkillOp
     return [SkillOption.model_validate(r) for r in rows]
 
 
-async def ensure_usable(db: AsyncSession, team_id: uuid.UUID, ids: set[uuid.UUID]) -> None:
+async def unusable(db: AsyncSession, team_id: uuid.UUID, ids: set[uuid.UUID]) -> set[uuid.UUID]:
+    """哪些 Skill 这个团队现在不能用。顺便给能用的加共享锁，删除要等这次绑定或发布做完。"""
     if not ids:
-        return
-    ok = set(await db.scalars(select(SkillDefinition.id).where(SkillDefinition.id.in_(ids), usable_by(team_id))))
-    if ids - ok:
+        return set()
+    stmt = select(SkillDefinition.id).where(SkillDefinition.id.in_(ids), usable_by(team_id)).with_for_update(read=True)
+    return ids - set(await db.scalars(stmt))
+
+
+async def ensure_usable(db: AsyncSession, team_id: uuid.UUID, ids: set[uuid.UUID]) -> None:
+    if await unusable(db, team_id, ids):
         raise BadRequest("包含未启用或未授权给该团队的 Skill")

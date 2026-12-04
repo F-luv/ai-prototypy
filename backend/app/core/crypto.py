@@ -21,6 +21,14 @@ class CredentialCipher:
         except InvalidToken as e:
             raise AppError("凭证无法解密，请检查加密密钥", code="CREDENTIAL_DECRYPT_FAILED") from e
 
+    def verifies(self, token: str) -> bool:
+        """只验签名，不解密：确认这份密文是现在的密钥加密的，又不让明文进内存。"""
+        try:
+            self._fernet.extract_timestamp(token.encode())
+            return True
+        except InvalidToken:
+            return False
+
     def rotate(self, token: str) -> str:
         return self._fernet.rotate(token.encode()).decode()
 

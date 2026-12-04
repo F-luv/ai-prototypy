@@ -1,5 +1,5 @@
 import axios, { AxiosError, type AxiosRequestConfig } from 'axios'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import type { Envelope } from '@/types'
 
 export class ApiError extends Error {
@@ -13,6 +13,7 @@ let onAuth: AuthHandler = () => {}
 export const setAuthHandler = (h: AuthHandler) => { onAuth = h }
 
 export const HEADERS = { 'X-Requested-With': 'aap' }
+const LONG = new Set(['AGENT_CHECK_FAILED', 'RESOURCE_IN_USE', 'ROUTE_TEAMS_NOT_GRANTED', 'MODEL_NOT_GRANTED'])
 const http = axios.create({ baseURL: '/api/v1', headers: HEADERS, timeout: 60_000 })
 
 export interface Options extends AxiosRequestConfig { silent?: boolean }
@@ -28,6 +29,8 @@ export async function request<T>(method: string, url: string, options: Options =
     const api = new ApiError(body?.message ?? '网络连接失败，请稍后重试', body?.code ?? 'NETWORK', err.response?.status ?? 0, body?.trace_id)
     if (api.status === 401 && api.code === 'UNAUTHORIZED') onAuth('UNAUTHORIZED')
     else if (api.code === 'PASSWORD_CHANGE_REQUIRED') onAuth('PASSWORD_CHANGE_REQUIRED')
+    // 这几种错误会列出原因或使用者，文字长，用对话框，免得一闪就没了
+    else if (!silent && LONG.has(api.code)) void ElMessageBox.alert(api.message, '没有完成', { type: 'warning' })
     else if (!silent) ElMessage.error(api.message)
     throw api
   }

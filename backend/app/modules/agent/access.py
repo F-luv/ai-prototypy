@@ -28,10 +28,10 @@ def granted(agent_id, team_id) -> ColumnElement[bool]:
 async def require_usable(
     db: AsyncSession, ctx: AccessContext, agent_id: uuid.UUID, team_id: uuid.UUID
 ) -> AgentDefinition:
-    """用户必须是该团队成员，且该团队获得了授权，且 Agent 已发布。不满足一律当作不存在。"""
+    """用户必须是该团队成员，且该团队获得了授权，且 Agent 已启用。不满足一律当作不存在。"""
     ctx.require("agent:use")
     a = await db.get(AgentDefinition, agent_id)
-    if not a or a.status != "published" or team_id not in ctx.team_roles or team_id not in await teams_allowed(db, a):
+    if not a or a.status != "enabled" or team_id not in ctx.team_roles or team_id not in await teams_allowed(db, a):
         raise Concealed("Agent 不存在或无权使用")
     return a
 
@@ -44,7 +44,7 @@ async def list_usable(db: AsyncSession, ctx: AccessContext) -> list[UsableAgent]
         select(AgentDefinition, AgentVersion)
         .join(AgentVersion, AgentVersion.id == AgentDefinition.current_version_id)
         .where(
-            AgentDefinition.status == "published",
+            AgentDefinition.status == "enabled",
             or_(AgentDefinition.team_id.in_(mine), AgentDefinition.id.in_(granted)),
         )
         .order_by(AgentDefinition.name)

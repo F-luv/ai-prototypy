@@ -56,8 +56,12 @@ export interface AgentConfig {
 }
 export interface Agent extends Omit<AgentConfig, 'model_route_id'> {
   id: string; team_id: string; team_name: string; code: string; status: string
-  current_version_no: number | null; updated_at: string; model_route_id: string | null
+  current_version_no: number | null; updated_at: string; model_route_id: string | null; archived_at: string | null
 }
+export interface CheckItem { code: string; message: string }
+export interface CheckReport { ok: boolean; errors: CheckItem[]; warnings: CheckItem[] }
+/** draft：草稿能不能发布；current：线上版本能不能启用，没发布过时为空 */
+export interface AgentCheck { draft: CheckReport; current: CheckReport | null }
 export interface AgentVersion {
   id: string; version_no: number; runtime_type: string; system_prompt: string; max_turns: number
   permission_policy: string; tools: { tool_name: string; server_code: string }[]

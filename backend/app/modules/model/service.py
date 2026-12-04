@@ -291,7 +291,10 @@ async def create_deployment(db: AsyncSession, ctx: AccessContext, data: Deployme
 async def update_deployment(
     db: AsyncSession, ctx: AccessContext, deployment_id: uuid.UUID, data: DeploymentUpdate
 ) -> DeploymentOut:
-    d = await _get(db, ModelDeployment, deployment_id, "模型")
+    # 锁住模型：改授权和“换路由、保存 Agent 时查授权”要排队，不能交错
+    d = await db.scalar(select(ModelDeployment).where(ModelDeployment.id == deployment_id).with_for_update())
+    if not d:
+        raise NotFound("模型不存在")
     p = await _get(db, ModelProvider, d.provider_id, "供应商")
     changes = data.model_dump(exclude_unset=True, exclude={"team_ids"})
     if changes.get("model_name") not in (None, d.model_name) and await executions.uses_model(db, d.id):
@@ -441,14 +444,22 @@ async def create_route(db: AsyncSession, ctx: AccessContext, data: RouteIn) -> R
 
 
 async def update_route(db: AsyncSession, ctx: AccessContext, route_id: uuid.UUID, data: RouteUpdate) -> RouteOut:
-    r = await _get(db, ModelRoute, route_id, "路由")
+    # 锁住路由：正在保存或发布用这条路由的 Agent 时，要等它们做完；之后它们也要等这里做完
+    r = await db.scalar(select(ModelRoute).where(ModelRoute.id == route_id).with_for_update())
+    if not r:
+        raise NotFound("路由不存在")
     if data.deployment_id and data.deployment_id != r.deployment_id:
-        await _get(db, ModelDeployment, data.deployment_id, "模型")
+        new = await db.scalar(
+            select(ModelDeployment).where(ModelDeployment.id == data.deployment_id).with_for_update(read=True)
+        )
+        if not new:
+            raise NotFound("模型不存在")
         # 换成另一种 Runtime 的模型，会让已经绑定的 Agent 全部跑不起来
         if await agents.uses_route(db, route_id) and (
             await _runtime_of(db, data.deployment_id) != await _runtime_of(db, r.deployment_id)
         ):
             raise Conflict("有 Agent 在使用这条路由，只能换成同一种 Runtime 的模型")
+        await _require_route_teams(db, ctx, route_id, new.id)
     if data.is_default:
         await _clear_default(db)
         await db.refresh(r)
@@ -476,6 +487,79 @@ async def load_route(db: AsyncSession, route_id: uuid.UUID) -> tuple[ModelRoute,
     r = await _get(db, ModelRoute, route_id, "模型路由")
     d, p, _ = await _load(db, r.deployment_id)
     return r, d, p
+
+
+async def missing_grants(db: AsyncSession, deployment_id: uuid.UUID, team_ids: set[uuid.UUID]) -> set[uuid.UUID]:
+    """这些团队里，哪些没有这个模型的授权。全局模型谁都有。"""
+    scope = await db.scalar(select(ModelDeployment.scope).where(ModelDeployment.id == deployment_id))
+    if scope == "global" or not team_ids:
+        return set()
+    stmt = select(ModelGrant.team_id).where(ModelGrant.deployment_id == deployment_id, ModelGrant.team_id.in_(team_ids))
+    return team_ids - set(await db.scalars(stmt))
+
+
+async def _require_route_teams(
+    db: AsyncSession, ctx: AccessContext, route_id: uuid.UUID, deployment_id: uuid.UUID
+) -> None:
+    """换路由前：草稿绑着它、或线上版本还跟着它的 Agent，归属团队和共享团队都要有新模型的授权。
+    不会自动补授权。管理员也一样，因为真正用模型的是这些团队。"""
+    missing = await missing_grants(db, deployment_id, await agents.teams_using_route(db, route_id))
+    if not missing:
+        return
+    # 哪些团队在用这条路由，属于各团队的 Agent 信息：管理员看得到名字和数量，其他人只知道“有团队不行”
+    if ctx.is_admin:
+        who = "、".join(sorted((await organization.team_names(db, missing)).values()))
+        message = f"有 {len(missing)} 个团队在用这条路由，但没有新模型的授权：{who}。请先给它们授权，或者换一个模型"
+    else:
+        message = "有团队在用这条路由，但没有新模型的授权。请联系平台管理员处理，或者换一个模型"
+    raise Conflict(message, code="ROUTE_TEAMS_NOT_GRANTED")
+
+
+async def lock_route(db: AsyncSession, route_id: uuid.UUID) -> None:
+    """保存、发布 Agent 前锁住路由和它指向的模型（共享锁）。换路由、改授权要等这里做完，反过来也一样。"""
+    deployment_id = await db.scalar(
+        select(ModelRoute.deployment_id).where(ModelRoute.id == route_id).with_for_update(read=True)
+    )
+    if deployment_id:
+        await db.execute(
+            select(ModelDeployment.id).where(ModelDeployment.id == deployment_id).with_for_update(read=True)
+        )
+
+
+@dataclass(frozen=True)
+class RouteHealth:
+    """检查 Agent 用的。不含地址和密钥。"""
+
+    deployment_id: uuid.UUID
+    enabled: bool  # 路由、模型、供应商都启用
+    runtime_type: str
+    declared: frozenset[str]  # 管理员声明的能力
+    verified: dict[str, bool]  # 最近一次测试的结果；配置改过就当没测过
+    test_state: str  # untested / stale / passed / failed
+    key: str  # not_needed / missing / ok / broken
+
+
+async def route_health(db: AsyncSession, route_id: uuid.UUID) -> RouteHealth:
+    r = await _get(db, ModelRoute, route_id, "模型路由")
+    d, p, ciphertext = await _load(db, r.deployment_id)
+    state = _test_state(d, _fingerprint(p, d, ciphertext))
+    if ciphertext:
+        key = "ok" if get_cipher().verifies(ciphertext) else "broken"
+    else:
+        key = "missing" if p.provider_type in KEY_REQUIRED else "not_needed"
+    return RouteHealth(
+        d.id,
+        all(x.status == "enabled" for x in (r, d, p)),
+        runtime_for(p.provider_type, p.api_protocol),
+        frozenset(d.capabilities),
+        {} if state == "stale" else dict(d.verified_capabilities),
+        state,
+        key,
+    )
+
+
+async def route_enabled(db: AsyncSession, route_id: uuid.UUID) -> bool:
+    return await db.scalar(select(ModelRoute.status).where(ModelRoute.id == route_id)) == "enabled"
 
 
 async def require_granted(db: AsyncSession, deployment_id: uuid.UUID, team_id: uuid.UUID) -> None:

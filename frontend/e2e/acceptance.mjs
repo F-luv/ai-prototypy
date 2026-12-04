@@ -140,9 +140,20 @@ try {
   ok(5, '创建 Agent')
   ok(6, '绑定模型和 MCP 工具')
   for (const name of ['计算助手', '通用助手']) {
-    await p.locator('tr', { hasText: name }).getByRole('button', { name: '发布' }).click()
-    await p.getByRole('dialog').getByRole('button', { name: '发布' }).click()
-    await p.locator('tr', { hasText: name }).getByText('v1').waitFor()
+    const row = p.locator('tr', { hasText: name })
+    await row.getByRole('button', { name: '发布' }).click()
+    // 发布前先检查，通过后才有“发布”按钮
+    d = p.getByRole('dialog', { name: `发布 ${name}` })
+    await d.getByText('检查通过').or(d.locator('.el-alert--warning').first()).waitFor()
+    await d.getByRole('button', { name: '发布' }).click()
+    // 第一次发布后是停用的，要手动启用
+    const done = p.getByRole('dialog', { name: '发布成功' })
+    await done.getByText('第一次发布后是停用的').waitFor()
+    await done.getByRole('button', { name: '确定' }).click()
+    await row.getByText('v1').waitFor()
+    await row.getByRole('button', { name: '启用' }).click()
+    await p.getByRole('dialog', { name: '请确认' }).getByRole('button', { name: '确定' }).click()
+    await row.getByRole('button', { name: '停用' }).waitFor()
   }
   await shot(p, '04-agents')
   ok(7, '发布 Agent')

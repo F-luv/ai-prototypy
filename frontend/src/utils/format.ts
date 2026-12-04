@@ -15,7 +15,7 @@ export const STATUS: Record<string, [string, TagType]> = {
   CHECKING: ['检查中', 'info'], SUCCESS: ['成功', 'success'], DENIED: ['已拒绝', 'danger'], REJECTED: ['用户拒绝', 'warning'],
   PENDING_APPROVAL: ['等待确认', 'warning'], APPROVED: ['已同意', 'primary'],
   success: ['成功', 'success'], error: ['失败', 'danger'], cancelled: ['已取消', 'info'], failure: ['失败', 'danger'],
-  enabled: ['启用', 'success'], disabled: ['停用', 'info'], active: ['正常', 'success'], draft: ['草稿', 'info'], published: ['已发布', 'success'],
+  enabled: ['启用', 'success'], disabled: ['停用', 'info'], active: ['正常', 'success'], draft: ['草稿', 'info'], published: ['已发布', 'success'], archived: ['已归档', 'warning'],
   healthy: ['正常', 'success'], unhealthy: ['异常', 'danger'], unknown: ['未检测', 'info'],
 }
 export const PROVIDERS: Record<string, string> = {

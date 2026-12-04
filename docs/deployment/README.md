@@ -92,6 +92,7 @@ scripts/real-model-env.sh restart    # 重启，不重新打包，不换密码
 |---|---|---|
 | 1 | 模型中心 → 供应商 → Claude → 编辑，填 API Key，保存 | 只显示末 4 位 |
 | 2 | 模型 → Claude 验收 → 测试连接 | “正常”，流式输出和工具调用变绿 |
+| 2.1 | Agent 管理 → Claude 验收助手 → 启用 | 状态变成“启用”。新建的 Agent 第一次发布后是停用的，没填 API Key 时启用会被拒绝 |
 | 3 | AI 工作台 → Claude 验收助手，发“你好” | 文字逐步出现 |
 | 4 | 同一会话发“我上一句说了什么” | 答得出“你好” |
 | 5 | 发“用工具算 20 加 22” | 右边出现 add 成功，答案 42 |
@@ -189,6 +190,8 @@ scripts/real-model-env.sh status
 | 想回到最新版 | `git checkout feature/phase2.2-model-center` |
 
 确认一切正常后，删掉 `~/aap-env-backup` 和 `~/aap-db-backup.dump`，它们含有密码和加密后的凭据。
+
+**升级到 2.3.1（数据库 0006 → 0007）**：步骤更细，先停任务再备份，回退时代码和数据库一起退。见 [升级到 2.3.1](upgrade-2.3.1.md)。
 
 **模型连不上。** 页面上的提示会说明原因：
 

@@ -106,15 +106,26 @@ async def options_for_team(db: AsyncSession, team_id: uuid.UUID) -> list[ToolOpt
     ]
 
 
-async def ensure_usable(db: AsyncSession, team_id: uuid.UUID, tool_ids: set[uuid.UUID]) -> None:
+async def unusable(db: AsyncSession, team_id: uuid.UUID, tool_ids: set[uuid.UUID]) -> set[uuid.UUID]:
+    """哪些工具这个团队现在不能用。顺便给能用的加共享锁：删除 MCP 服务要等这次绑定或发布做完。"""
     if not tool_ids:
-        return
+        return set()
     stmt = (
         select(ToolDefinition.id)
         .join(McpServer, McpServer.id == ToolDefinition.server_id)
         .where(ToolDefinition.id.in_(tool_ids), usable_by(team_id))
+        .with_for_update(read=True)
     )
-    bad = tool_ids - set(await db.scalars(stmt))
+    return tool_ids - set(await db.scalars(stmt))
+
+
+async def names(db: AsyncSession, tool_ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+    stmt = select(ToolDefinition.id, ToolDefinition.tool_name).where(ToolDefinition.id.in_(tool_ids))
+    return dict((await db.execute(stmt)).all())
+
+
+async def ensure_usable(db: AsyncSession, team_id: uuid.UUID, tool_ids: set[uuid.UUID]) -> None:
+    bad = await unusable(db, team_id, tool_ids)
     if bad:
         raise BadRequest("包含未启用或未授权给该团队的工具", details={"tool_ids": [str(i) for i in bad]})
 

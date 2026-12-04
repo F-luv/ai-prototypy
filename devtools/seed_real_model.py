@@ -51,3 +51,4 @@ for code, name, ptype, url, model, runtime in (
     })  # fmt: skip
     call("POST", f"/agents/{a['id']}/publish", {})
 print("已建好：团队、示例工具、两个模型、两条路由、两个 Agent。还没有 API Key")
+print("两个 Agent 发布后是停用的。填好 API Key 后，到“Agent 管理”里点“启用”")

@@ -11,16 +11,28 @@ from app.core.errors import BadRequest
 from app.modules.model import service
 from app.modules.model.models import ModelDeployment, ModelRoute
 from app.modules.model.protocols import runtime_for
-from app.modules.model.service import ResolvedModel
+from app.modules.model.service import (
+    ResolvedModel,
+    RouteHealth,
+    lock_route,
+    missing_grants,
+    route_enabled,
+    route_health,
+)
 
 __all__ = [
     "ModelInfo",
     "ResolvedModel",
+    "RouteHealth",
     "info_of_route",
+    "lock_route",
+    "missing_grants",
     "names",
     "require_granted",
     "resolve_for_runtime",
     "resolve_route",
+    "route_enabled",
+    "route_health",
     "route_model_names",
 ]
 
