@@ -2,6 +2,7 @@
 # docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
 x-demo: &demo
   image: ai-agent-platform/backend:${AAP_VERSION:-0.1.0}
+  pull_policy: never # 和后端共用本机打包的镜像。不加这行，新电脑上会先去网上拉，然后报错
   volumes: ["./devtools:/app/devtools:ro"]
   networks: [egress]
 x-hosts: &hosts
