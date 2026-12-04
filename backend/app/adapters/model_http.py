@@ -40,8 +40,6 @@ class _CheckedBackend(httpcore2.AnyIOBackend):
                 addresses = await resolve_model_host(host, port)
         except TimeoutError as e:
             raise httpcore2.ConnectTimeout("DNS 超时") from e
-        except OSError as e:
-            raise httpcore2.ConnectError("DNS 解析失败") from e
         for n, address in enumerate(addresses, 1):
             try:
                 return await super().connect_tcp(address, port, timeout, local_address, socket_options)

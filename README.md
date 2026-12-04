@@ -60,6 +60,15 @@ npx playwright install chromium     # 第一次需要，在 frontend 里运行
 scripts/acceptance.sh               # 真实浏览器走完 16 条验收，用完自动清理
 ```
 
+部署脚本的测试，在项目目录运行：
+
+```sh
+backend/.venv/bin/pytest -c /dev/null deployment/tests                      # 快速测试
+AAP_DEPLOY_TESTS=1 backend/.venv/bin/pytest -c /dev/null deployment/tests   # 真用 Docker，约 4 分钟
+```
+
+真用 Docker 的测试会建一套独立环境，测完删除，期间不要动其他容器。
+
 测试不需要真实的模型密钥。
 
 ## 文档

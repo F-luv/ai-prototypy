@@ -38,7 +38,7 @@ class _Server(uvicorn.Server):
 
 
 # 这些情况过一会儿可能恢复，值得重试；密钥错、额度不足等重试没有用
-_RETRY = {"MODEL_RATE_LIMIT", "MODEL_SERVER", "MODEL_NETWORK", "MODEL_TIMEOUT"}
+_RETRY = {"MODEL_RATE_LIMIT", "MODEL_SERVER", "MODEL_NETWORK", "MODEL_TIMEOUT", "MODEL_DNS"}
 
 
 def _error(status: int, kind: str, message: str, retry: bool = False) -> JSONResponse:
@@ -109,7 +109,7 @@ class ModelRelay:
             r = await self._http.send(out, stream=True)
         except Exception as e:
             self.failure = classify(e, self._m.api_key)
-            status = 403 if self.failure.code == "EGRESS_DENIED" else 504
+            status = 403 if self.failure.code.startswith("EGRESS_") else 504
             return _error(status, "api_error", self.failure.text, self.failure.code in _RETRY)
         if r.status_code >= 300:
             return await self._failed(r)

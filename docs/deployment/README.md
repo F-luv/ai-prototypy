@@ -60,7 +60,7 @@
 - 内网模型建议写成“主机:端口”，这样同一台机器的其他端口连不上。
 - 云厂商的元数据地址和链路本地地址（169.254.x.x）任何时候都不能连。
 - **升级到 0006 前**：用 https 的内网模型，要先加进 `AAP_MODEL_INTERNAL_HOSTS`，否则会提示“接口地址不允许访问”。
-- 服务器上的代理软件如果把域名解析成 198.18.x.x 这类假地址，也会被拒绝。请让服务器直连，不要为了省事把公网主机列成内网。
+- 代理软件把域名解析成 198.18.x.x 或 fdfe:dcba:: 这类假地址（Fake-IP）时会被拒绝，列成内网也没用。处理方法见下面的“真实模型环境排障”。
 - 内网模型用企业自己的证书时，用 `SSL_CERT_FILE` 指定，不能关闭校验。
 
 ### 验证真实模型
@@ -70,17 +70,20 @@
 ```sh
 scripts/real-model-env.sh up         # 启动，地址 http://127.0.0.1:18090
 scripts/real-model-env.sh password   # 看管理员账号和密码
+scripts/real-model-env.sh status     # 看状态，什么都不改
+scripts/real-model-env.sh stop       # 停止，数据和密码都保留
+scripts/real-model-env.sh restart    # 重启，不重新打包，不换密码
 ```
 
 在另一台电脑上测：
 
-- 需要 Git、较新的 Docker（在 Docker 29、Compose 5.1.4 和 5.8.1 上测过）、openssl、python3。Windows 请在 WSL2 里运行。
-- 代码要放在用户目录下。放在 `/tmp` 时，Docker 可能看不到文件，示例工具会启动失败。
+- 需要 Git、较新的 Docker（在 Docker 29、Compose 5.1.4 和 5.8.1 上测过）、Python 3.9 以上。Windows 请在 WSL2 里运行。
+- 代码要放在用户目录下，例如 `~/ai-prototypy`。放在 `/tmp` 时，Docker 可能看不到文件。放在 WSL 的 `/mnt/c`、`/mnt/d` 时会拒绝启动，因为保护不了密码文件。
 - `.env`、`.env.real-model`、数据库、镜像和数据卷都不用拷，`up` 会在本机重新生成。
 - 打包时要能访问 docker.io、ghcr.io、PyPI 和 npm。
 - `up` 会先在本机打包两个项目镜像，再启动服务。项目镜像只在本机，不会去网上拉。
-- 启动失败时，先看最早的一条报错，解决后再运行 `up`。想重来就先运行 `down`，半成品也能清理。
-- 模型只能直连，不走代理。代理软件把域名解析成 198.18.x.x 时会被拒绝。
+- 启动失败时，先看最早的一条报错，解决后再运行 `up`。想重来就先运行 `down --yes`，半成品也能清理。
+- 模型只能直连，不走代理。
 - 18090 端口被占用时，改 `.env.real-model` 里的 `AAP_BIND`，再运行一次 `up`。
 
 团队、示例加法工具、两个模型、两个 Agent 都已建好，只缺 API Key。请用专门的测试密钥，并在官方后台设好消费上限。不要把密钥写进文件、命令或聊天。
@@ -103,7 +106,119 @@ scripts/real-model-env.sh password   # 看管理员账号和密码
 
 从头配置一个模型：添加供应商 → 添加模型并选授权团队 → 测试连接 → 加路由 → 建 Agent → 发布。
 
-测完清理：供应商页点“清除密钥”，再运行 `scripts/real-model-env.sh down`，最后到官方后台停用测试密钥。
+测完清理：供应商页点“清除密钥”，再运行 `scripts/real-model-env.sh down --yes`，最后到官方后台停用测试密钥。`down` 会删掉全部数据和密码，不能恢复。
+
+### 真实模型环境排障
+
+`up`、`restart`、`leak`、`down` 会先确认“这份配置就是这套数据的配置”。对不上就拒绝，什么都不改：不重置数据库密码，不换加密密钥，不删数据。
+
+- **怎么核对**：用配置里的密码登录数据库，再用加密密钥试解每一份已保存的凭据（模型 API Key、工具口令）。
+- **核对不了的情况**：还没保存过任何凭据时，只能核对数据库密码。正常 `up` 之后，示例工具的口令就是一份凭据，所以一般都能核对。
+- **数据库停着时**：先把数据只读复制一份，在不联网、不开端口的副本上检查，查完删掉。原数据只以只读方式挂载，碰不到。
+  - 磁盘要留出数据库两倍大小再多 256MB，不够就拒绝，原数据不动。
+  - 数据越多越慢：在固态硬盘上测过，50MB 的数据库约 0.5 秒，1.1GB 约 3 秒。
+  - 只给这个验收环境用。正式部署不用这个脚本，也不做这种检查。
+- **一次只做一个操作**：同一个项目名的 `up`、`stop`、`restart`、`leak`、`down` 要排队，从检查一直锁到做完。只管得住同一个用户用这个脚本，管不住直接敲 docker 命令。
+
+| 提示 | 意思 | 怎么办 |
+|---|---|---|
+| 另一个操作正在进行 | 另一个终端正在运行这个脚本 | 等它结束再运行 |
+| 磁盘空间不够放检查用的副本 | 停着的数据库要复制一份才能检查 | 清理磁盘，或者先不 `stop`，在运行中直接 `restart` |
+| 检查期间数据库被启动了 | 有人在检查时启动了数据库 | 重新运行一次 |
+| 已中断 | 按了 Ctrl-C 或进程被结束 | 再运行一次同样的命令。检查用的副本已删，没删掉的下次自动清理 |
+| 从别的目录启动的 | 同名环境属于另一个目录 | 回到提示里的目录操作。想搬家见下面 |
+| 两个目录已经冲突，服务起不来 | 后启动的目录配置不对 | 运行 `docker compose -p aap-p22-real down`（**不要加 -v**），再从原来的目录 `up` |
+| 没有 .env.real-model | 数据还在，配置文件丢了 | 从原来的目录或备份找回，放回来后 `chmod 600` |
+| 数据库密码登录不了 | 配置和数据不是一套 | 找回原来的配置文件，不要自己改密码 |
+| 加密密钥解不开 | 同上。换过密钥的话，旧的要留在后面，用逗号隔开 | 找回原来的配置文件 |
+| 别人也能读 | 配置文件权限太宽 | `chmod 600 .env.real-model` |
+| 在 9p / drvfs 磁盘上，或不支持文件权限 | 代码放在 Windows 磁盘上 | 搬到 `~/ai-prototypy`，见下面 |
+| 找不回原来的配置 | 已存的 API Key 和数据用不了 | 确认数据不要了，才自己运行 `docker compose -p aap-p22-real down -v`，再 `up`。**会删掉全部数据** |
+
+**搬到另一个目录**，例如从 `/mnt/d/AiProgram/ai-prototypy` 搬到 `~/ai-prototypy`：
+
+```sh
+cp /mnt/d/AiProgram/ai-prototypy/.env.real-model ~/ai-prototypy/
+chmod 600 ~/ai-prototypy/.env.real-model
+docker compose -p aap-p22-real down          # 只删容器。千万不要加 -v，加了会删数据
+cd ~/ai-prototypy && scripts/real-model-env.sh up
+```
+
+两个目录各有一份配置时，要拷能登录数据库的那份。拷错了会被拒绝，换另一份再试，数据不会坏。
+确认新目录能用后，删掉旧目录里的 `.env.real-model`。
+
+**从旧版脚本升级（WSL2）**。旧版指只有 `up`、`password`、`leak`、`down` 的版本。升级不改配置、不改密码、不换密钥、不删数据。
+
+先看现在的环境是从哪个目录启动的：
+
+```sh
+docker inspect aap-p22-real-postgres-1 --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}'
+```
+
+- 显示 `/home/...`：直接做下面的第 1 到 3 步。
+- 显示 `/mnt/d/...`：先按上面的“搬到另一个目录”搬到 `~/ai-prototypy`，再做第 1 到 3 步。新版脚本在 `/mnt/d` 下会拒绝启动。
+
+```sh
+# 1. 备份（文件只有自己能读）
+cd ~/ai-prototypy
+git rev-parse HEAD > ~/aap-before-upgrade.txt                     # 记下升级前的版本
+(umask 077; cp .env.real-model ~/aap-env-backup)
+(umask 077; docker exec aap-p22-real-postgres-1 pg_dump -U aap -Fc aap > ~/aap-db-backup.dump)
+ls -l ~/aap-db-backup.dump                                         # 大小不能是 0
+
+# 2. 更新代码
+git status --short                                                 # 应该没有输出
+git pull --ff-only origin feature/phase2.2-model-center
+
+# 3. 用新脚本接管
+scripts/real-model-env.sh status      # 只看不改，应显示“配置和数据是一套”
+scripts/real-model-env.sh up
+scripts/real-model-env.sh restart
+scripts/real-model-env.sh status
+```
+
+最后在页面上看一眼：之前的会话和执行记录都在，模型测试连接正常。
+
+**升级不顺利时怎么退回**：
+
+| 情况 | 怎么办 |
+|---|---|
+| 新脚本拒绝启动 | 它什么都没改。按提示处理，或者退回旧版本：`git checkout $(cat ~/aap-before-upgrade.txt)`，再运行 `scripts/real-model-env.sh up` |
+| 配置文件丢了或被改了 | `cp ~/aap-env-backup ~/ai-prototypy/.env.real-model && chmod 600 ~/ai-prototypy/.env.real-model` |
+| 数据真的坏了（测试中没有出现过） | 用备份恢复：`docker exec -i aap-p22-real-postgres-1 pg_restore -U aap -d aap --clean --if-exists < ~/aap-db-backup.dump`，再 `restart` |
+| 想回到最新版 | `git checkout feature/phase2.2-model-center` |
+
+确认一切正常后，删掉 `~/aap-env-backup` 和 `~/aap-db-backup.dump`，它们含有密码和加密后的凭据。
+
+**模型连不上。** 页面上的提示会说明原因：
+
+| 提示 | 怎么办 |
+|---|---|
+| 被代理软件解析成了假地址（Fake-IP） | 让代理软件排除这个域名，见下面 |
+| 解析到了内网或敏感地址 | 检查 DNS、hosts 文件和代理 |
+| 域名解析失败 | 检查服务器的 DNS 和网络 |
+| 接口地址不允许访问 | 主机没写进 `AAP_MODEL_EGRESS_HOSTS` |
+
+看容器里实际解析到了哪里：
+
+```sh
+docker exec aap-p22-real-worker-1 python -c "import socket; print({x[4][0] for x in socket.getaddrinfo('api.deepseek.com', 443)})"
+```
+
+出现 `198.18.` 或 `fdfe:dcba:` 开头的地址，就是代理的假地址。IPv4、IPv6 里有一个是假的就会拒绝。
+
+Clash / Mihomo 这样改，然后重启代理和 Docker Desktop：
+
+```yaml
+dns:
+  ipv6: false                # 还有 fdfe:dcba:: 时再加
+  fake-ip-filter:
+    - "+.deepseek.com"
+    - "+.anthropic.com"
+```
+
+Docker Desktop 的容器用 Windows 的 DNS，所以要改 Windows 上的代理软件，只改 WSL 里的 `/etc/resolv.conf` 不够。
+不要把假地址段加进任何白名单，也不要把公网主机列成内网，这两种都不会生效。
 
 ## STDIO 工具
 

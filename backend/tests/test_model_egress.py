@@ -93,6 +93,11 @@ async def test_bad_urls_rejected(admin, url):
         ("::ffff:10.0.0.5", False, True),
         ("64:ff9b::a00:5", False, True),  # NAT64 里包着 10.0.0.5
         ("2002:a00:5::", False, True),  # 6to4 里包着 10.0.0.5
+        # 代理软件的假地址，列为内网也不行
+        ("198.18.0.5", False, False),
+        ("198.19.255.1", False, False),
+        ("::ffff:198.18.0.5", False, False),
+        ("fdfe:dcba:9876::5", False, False),
         ("::a00:5", False, True),  # 旧式写法里包着 10.0.0.5
         # 下面这些，就算主机列为内网也不行
         (f"::{META}", False, False),
@@ -123,7 +128,48 @@ async def test_dns_pointing_inside_is_blocked(admin, dns, ips, ptype):
     d = await admin.post("/models/deployments", {"provider_id": p["id"], "name": "m", "model_name": "m"})
     dns["api.deepseek.com"] = ips
     r = await check(admin, d)
-    assert (r["ok"], r["code"]) == (False, "EGRESS_DENIED"), r
+    assert (r["ok"], r["code"]) == (False, "EGRESS_PRIVATE_IP"), r
+
+
+@pytest.mark.parametrize("ips", [["198.18.0.7"], ["fdfe:dcba:9876::7"], ["8.8.8.8", "fdfe:dcba:9876::7"]])
+@pytest.mark.parametrize("internal", ["", "api.deepseek.com"])
+async def test_fake_ip_is_blocked_and_explained(admin, dns, hosts, ips, internal):
+    """代理软件的假地址：就算把主机列为内网也拒绝，并说清楚原因。提示里没有 IP 和主机。"""
+    p = await provider(admin, "https://api.deepseek.com")
+    d = await admin.post("/models/deployments", {"provider_id": p["id"], "name": "m", "model_name": "m"})
+    hosts(model_internal_hosts=internal)
+    dns["api.deepseek.com"] = ips
+    r = await check(admin, d)
+    assert (r["ok"], r["code"]) == (False, "EGRESS_FAKE_IP"), r
+    assert "Fake-IP" in r["message"] and "198.18" not in r["message"] and "deepseek" not in r["message"]
+
+
+async def test_dns_failure_has_its_own_code(admin, monkeypatch):
+    p = await provider(admin, "https://api.deepseek.com")
+    d = await admin.post("/models/deployments", {"provider_id": p["id"], "name": "m", "model_name": "m"})
+
+    async def broken(*a, **kw):
+        raise OSError("Name or service not known")
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", broken, raising=False)
+    r = await check(admin, d)
+    assert (r["ok"], r["code"]) == (False, "MODEL_DNS"), r
+
+
+async def test_relay_reports_fake_ip_without_retry(dns):
+    """Claude 走转发口时，同样拒绝并说清原因，也不让它反复重试。"""
+    import uuid
+
+    from app.adapters.claude.relay import ModelRelay
+    from app.modules.model.service import ResolvedModel
+
+    dns["api.anthropic.com"] = ["198.18.0.7"]
+    m = ResolvedModel(uuid.uuid4(), "m", "anthropic", "https://api.anthropic.com", "k" * 20, "anthropic_messages", 10)
+    async with ModelRelay(m) as relay, httpx2.AsyncClient(trust_env=False) as c:
+        body = {"model": "m", "messages": []}
+        r = await c.post(relay.url + "/v1/messages", json=body, headers={"x-api-key": relay.token})
+    assert r.status_code == 403 and r.headers["x-should-retry"] == "false"
+    assert relay.failure.code == "EGRESS_FAKE_IP"
 
 
 async def test_connects_to_the_checked_ip_only(dns, monkeypatch):

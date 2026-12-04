@@ -19,6 +19,8 @@ _METADATA = {
 }
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _V4_COMPATIBLE = ipaddress.ip_network("::/96")
+# 代理软件（Clash、Mihomo 等）的 Fake-IP 常用网段，不是真地址。列为内网也不能连，否则 IP 检查就没有意义了
+_FAKE_IP = (ipaddress.ip_network("198.18.0.0/15"), ipaddress.ip_network("fdfe:dcba::/32"))
 _NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 
 
@@ -91,8 +93,15 @@ def _embedded(ip: IpAddress) -> IpAddress:
     return ip
 
 
+def is_fake_ip(ip: IpAddress) -> bool:
+    real = _embedded(ip)
+    return any(real.version == n.version and real in n for n in _FAKE_IP)
+
+
 def ip_allowed(ip: IpAddress, internal: bool) -> bool:
     real = _embedded(ip)
+    if is_fake_ip(ip):
+        return False
     if real in _METADATA or real.is_link_local or real.is_multicast or real.is_unspecified:
         return False
     if isinstance(real, ipaddress.IPv4Address) and real in ipaddress.ip_network("240.0.0.0/4"):
@@ -108,7 +117,7 @@ def _check_literal_ip(host: str, port: int) -> None:
     except ValueError:
         return
     if not ip_allowed(ip, _is_internal_host(host, port)):
-        raise BadRequest(f"模型主机 {host} 是内网或敏感地址，没有开放", code="EGRESS_DENIED")
+        raise BadRequest(f"模型主机 {host} 是内网或敏感地址，没有开放", code="EGRESS_PRIVATE_IP")
 
 
 async def resolve_model_host(host: str, port: int) -> list[str]:
@@ -116,9 +125,15 @@ async def resolve_model_host(host: str, port: int) -> list[str]:
     host = host.lower()
     if not _listed(host, port, split_csv(get_settings().model_egress_hosts)):
         raise BadRequest(f"模型主机 {host} 不在出站白名单内", code="EGRESS_DENIED")
-    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise BadRequest(f"模型主机 {host} 的域名解析失败", code="MODEL_DNS") from e
     ips = list(dict.fromkeys(ipaddress.ip_address(str(i[4][0]).split("%")[0]) for i in infos))
     internal = _is_internal_host(host, port)
+    # 只是为了说清原因，不影响放不放行
+    if any(is_fake_ip(ip) for ip in ips):
+        raise BadRequest(f"模型主机 {host} 被代理软件解析成了假地址（Fake-IP）", code="EGRESS_FAKE_IP")
     if not ips or not all(ip_allowed(ip, internal) for ip in ips):
-        raise BadRequest(f"模型主机 {host} 指向内网或敏感地址，没有开放", code="EGRESS_DENIED")
+        raise BadRequest(f"模型主机 {host} 指向内网或敏感地址，没有开放", code="EGRESS_PRIVATE_IP")
     return [str(ip) for ip in sorted(ips, key=lambda x: x.version)]
