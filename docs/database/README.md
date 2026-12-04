@@ -1,18 +1,18 @@
 # 数据库
 
-PostgreSQL，31 张业务表，全部由 Alembic 建立。
+PostgreSQL，32 张业务表，全部由 Alembic 建立。
 
 | 模块 | 表 |
 |---|---|
 | 用户和权限 | sys_user, sys_organization, sys_team, sys_team_member, sys_role, sys_permission, sys_user_role, sys_role_permission |
-| 模型 | model_provider, model_credential, model_deployment, model_route |
+| 模型 | model_provider, model_credential, model_deployment, model_route, model_grant |
 | Agent | agent_definition, agent_version, agent_model_binding, agent_tool_binding, agent_skill_binding, agent_grant |
 | 工具 | mcp_server, tool_definition, tool_permission |
 | Skills | skill_definition, skill_version, skill_grant |
 | 对话和执行 | conversation, message, execution, execution_event, tool_call, model_call |
 | 审计 | audit_log |
 
-比原需求多两张：`agent_grant` 和 `skill_grant`，记录哪些团队可以用。
+比原需求多三张：`agent_grant`、`skill_grant` 和 `model_grant`，记录哪些团队可以用。
 
 ## 迁移
 
@@ -23,6 +23,9 @@ PostgreSQL，31 张业务表，全部由 Alembic 建立。
 | 0003 | 两个互相引用的外键 |
 | 0004 | 账号不分大小写唯一；一套部署只能有一个企业 |
 | 0005 | 临时密码由谁设置、是否进过团队（已有账号自动补上） |
+| 0006 | 模型协议、参数、团队授权、测试结果。已有模型保持全部团队可用，新模型默认没有授权 |
+
+0006 可以回退。但如果有模型没授权给全部团队（停用的也算），回退会被拒绝，因为旧版本没有这种限制。
 
 ## 靠数据库保证的规则
 
@@ -36,5 +39,5 @@ PostgreSQL，31 张业务表，全部由 Alembic 建立。
 ## 团队归属
 
 - 直接属于团队：Agent、会话、执行（有 `team_id`）。
-- 靠授权使用：工具、Skills、被分享的 Agent。
-- 全平台共用：模型、MCP 服务，由管理员管理。
+- 靠授权使用：工具、Skills、模型、被分享的 Agent。
+- 全平台共用：模型供应商、MCP 服务，由管理员管理。

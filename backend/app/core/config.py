@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     model_egress_hosts: str = "api.anthropic.com,api.openai.com,api.deepseek.com"
     mcp_egress_hosts: str = ""
     allow_insecure_http_hosts: str = ""
+    # 这些模型主机可以是内网或本机地址。没列出的主机解析到内网就拒绝。
+    model_internal_hosts: str = ""
+    # 等模型返回（包括流式中途）最久多少秒没有新数据就算超时。单个模型可以另外设置。
+    model_timeout_seconds: int = Field(300, ge=10, le=1800)
+    # 一次连通性测试的总时间
+    model_test_timeout_seconds: int = Field(30, ge=5, le=50)
 
     stdio_launchers_file: Path = Path("/app/config/stdio_launchers.yaml")
     claude_data_dir: Path = Path("/data/claude")

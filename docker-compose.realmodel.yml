@@ -1,0 +1,16 @@
+# 真实模型验收用：只能连两个官方模型地址，没有假模型；另带一个没有副作用的示例工具。
+# 用 scripts/real-model-env.sh 启动，不要单独用。
+x-hosts: &hosts
+  AAP_MODEL_EGRESS_HOSTS: api.anthropic.com,api.deepseek.com
+  AAP_MODEL_INTERNAL_HOSTS: ""
+  AAP_MCP_EGRESS_HOSTS: demo-mcp
+  AAP_ALLOW_INSECURE_HTTP_HOSTS: demo-mcp
+services:
+  backend: { environment: *hosts }
+  worker: { environment: *hosts }
+  demo-mcp:
+    image: ai-agent-platform/backend:${AAP_VERSION:?}
+    volumes: ["./devtools:/app/devtools:ro"]
+    networks: [egress]
+    command: ["python", "devtools/demo_mcp.py", "--http", "9100", "--host", "0.0.0.0"]
+    environment: { DEMO_MCP_TOKEN: demo-token-for-local-only }

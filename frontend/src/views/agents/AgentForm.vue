@@ -21,7 +21,7 @@ const routes = ref<ModelRoute[]>([])
 const teams = ref<TeamBrief[]>([])
 const tools = ref<ToolOption[]>([])
 const skills = ref<{ id: string; name: string }[]>([])
-const usableRoutes = computed(() => routes.value.filter((r) => (data.runtime_type === 'claude') === (r.provider_type === 'anthropic')))
+const usableRoutes = computed(() => routes.value.filter((r) => r.runtime_type === data.runtime_type))
 const ownTeams = computed(() => (auth.can('system:admin') ? teams.value : teams.value.filter((t) => auth.me?.teams.some((m) => m.id === t.id))))
 
 async function loadTeamOptions() {

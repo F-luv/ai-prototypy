@@ -64,6 +64,7 @@
 | POST | `/api/v1/models/providers` |
 | PATCH | `/api/v1/models/providers/{provider_id}` |
 | DELETE | `/api/v1/models/providers/{provider_id}` |
+| DELETE | `/api/v1/models/providers/{provider_id}/credential` |
 | GET | `/api/v1/models/deployments` |
 | POST | `/api/v1/models/deployments` |
 | PATCH | `/api/v1/models/deployments/{deployment_id}` |

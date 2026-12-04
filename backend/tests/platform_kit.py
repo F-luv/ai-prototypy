@@ -50,6 +50,7 @@ async def build(admin, fake_llm, demo_mcp) -> Platform:
                 "provider_id": prov["id"],
                 "name": runtime,
                 "model_name": "claude-opus-5-5" if runtime == "claude" else "deepseek-chat",
+                "scope": "global",
             },
         )
         r = await admin.post("/models/routes", {"code": runtime, "name": runtime, "deployment_id": d["id"]})

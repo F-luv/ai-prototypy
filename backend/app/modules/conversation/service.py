@@ -14,7 +14,7 @@ from app.modules.conversation.models import Conversation, Message
 from app.modules.conversation.schemas import ConversationOut
 from app.modules.execution import states, stream
 from app.modules.execution.models import Execution
-from app.modules.model import service as models
+from app.modules.model import public as models
 from app.modules.permission.context import AccessContext
 
 
@@ -120,15 +120,15 @@ async def _lock_idle(db: AsyncSession, c: Conversation) -> None:
 
 async def _start(db: AsyncSession, ctx: AccessContext, c: Conversation, message: Message) -> Execution:
     version = await _version_for(db, ctx, c)
-    deployment = await models.resolve_route(db, version.model_route_id)
-    agents.check_runtime(version.runtime_type, await models.provider_type_of(db, version.model_route_id))
+    model = await models.resolve_route(db, version.model_route_id, c.team_id)
+    agents.check_runtime(version.runtime_type, model)
     e = Execution(
         conversation_id=c.id,
         user_message_id=message.id,
         agent_id=c.agent_id,
         agent_version_id=version.id,
         runtime_type=version.runtime_type,
-        model_id=deployment.id,
+        model_id=model.deployment_id,
         user_id=ctx.user_id,
         team_id=c.team_id,
         trace_id=trace_id_var.get(),

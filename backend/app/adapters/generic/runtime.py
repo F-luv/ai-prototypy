@@ -5,9 +5,11 @@ import json
 import time
 from typing import Any
 
+import httpx2
 import openai
 
-from app.adapters.connectivity import describe_error, new_http_client
+from app.adapters.model_errors import ModelFailure, classify
+from app.adapters.model_http import new_http_client, openai_client, openai_params
 from app.modules.runtime.base import (
     AgentRuntime,
     EventSink,
@@ -29,13 +31,8 @@ class GenericRuntime(AgentRuntime):
         messages += [{"role": t.role, "content": t.content} for t in req.history]
         messages.append({"role": "user", "content": req.user_input})
 
-        async with new_http_client(300) as http:
-            client = openai.AsyncOpenAI(
-                api_key=req.model.api_key or "not-needed",
-                base_url=req.model.base_url,
-                http_client=http,
-                max_retries=2,
-            )
+        async with new_http_client(req.model.timeout_seconds) as http:
+            client = openai_client(req.model, http, max_retries=2)
             for _ in range(req.max_turns):
                 text, calls = await self._one_turn(client, req, messages, sink)
                 if not calls:
@@ -60,7 +57,8 @@ class GenericRuntime(AgentRuntime):
         start = time.monotonic()
         text: list[str] = []
         calls: dict[int, dict[str, Any]] = {}
-        kwargs: dict[str, Any] = {}
+        kwargs: dict[str, Any] = openai_params(req.model)
+        seen = False
         if req.tools:
             kwargs["tools"] = [
                 {
@@ -79,6 +77,7 @@ class GenericRuntime(AgentRuntime):
             )
             async with stream:
                 async for chunk in stream:
+                    seen = True
                     if chunk.usage:
                         details = chunk.usage.prompt_tokens_details
                         cached = (details.cached_tokens if details else 0) or 0
@@ -104,12 +103,15 @@ class GenericRuntime(AgentRuntime):
                         if tc.function:
                             c["function"]["name"] += tc.function.name or ""
                             c["function"]["arguments"] += tc.function.arguments or ""
+            if not seen:
+                raise ValueError("没有收到任何内容")
         except asyncio.CancelledError:
             info.status = "cancelled"
             raise
-        except openai.OpenAIError as e:
-            info.status, info.error_message = "error", describe_error(e)
-            raise RuntimeFailure(info.error_message, code="MODEL_ERROR") from e
+        except (openai.OpenAIError, httpx2.HTTPError, ValueError, TypeError, AttributeError, KeyError) as e:
+            f: ModelFailure = classify(e, req.model.api_key)
+            info.status, info.error_message = "error", f.full
+            raise RuntimeFailure(f.full, code=f.code) from e
         finally:
             info.duration_ms = int((time.monotonic() - start) * 1000)
             await sink.model_call(info)

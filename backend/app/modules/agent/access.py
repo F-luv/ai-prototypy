@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import Concealed
 from app.modules.agent.models import AgentDefinition, AgentGrant, AgentVersion
 from app.modules.agent.schemas import UsableAgent
-from app.modules.model.models import ModelDeployment, ModelRoute
+from app.modules.model import public as models
 from app.modules.permission.context import AccessContext
 
 
@@ -41,16 +41,16 @@ async def list_usable(db: AsyncSession, ctx: AccessContext) -> list[UsableAgent]
     mine = ctx.team_ids
     granted = select(AgentGrant.agent_id).where(AgentGrant.team_id.in_(mine))
     stmt = (
-        select(AgentDefinition, AgentVersion, ModelDeployment.name)
+        select(AgentDefinition, AgentVersion)
         .join(AgentVersion, AgentVersion.id == AgentDefinition.current_version_id)
-        .join(ModelRoute, ModelRoute.id == AgentVersion.model_route_id)
-        .join(ModelDeployment, ModelDeployment.id == ModelRoute.deployment_id)
         .where(
             AgentDefinition.status == "published",
             or_(AgentDefinition.team_id.in_(mine), AgentDefinition.id.in_(granted)),
         )
         .order_by(AgentDefinition.name)
     )
+    rows = (await db.execute(stmt)).all()
+    names = await models.route_model_names(db, {v.model_route_id for _, v in rows})
     return [
         UsableAgent(
             id=a.id,
@@ -58,9 +58,9 @@ async def list_usable(db: AsyncSession, ctx: AccessContext) -> list[UsableAgent]
             description=a.description,
             runtime_type=v.runtime_type,
             version_no=v.version_no,
-            model_name=model,
+            model_name=names[v.model_route_id],
             tool_names=[t["tool_name"] for t in v.tools],
             team_ids=sorted(mine & await teams_allowed(db, a)),
         )
-        for a, v, model in (await db.execute(stmt)).all()
+        for a, v in rows
     ]

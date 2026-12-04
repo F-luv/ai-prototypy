@@ -376,11 +376,11 @@ async def test_identity_operations_are_audited(admin, as_user):
 
 # ---- 架构约束 ----
 
-PRIVATE = {"identity", "organization", "permission", "audit"}
+PRIVATE = {"identity", "organization", "permission", "audit", "model"}
 
 
 def test_modules_do_not_touch_each_others_tables():
-    """这四个模块的表，别的模块只能通过 public.py 使用。"""
+    """这些模块的表，别的模块只能通过 public.py 使用。"""
     root = Path(__file__).resolve().parents[1] / "app"
     # db/models.py 给 Alembic 登记表；bootstrap.py 是部署时的初始化脚本
     allowed = {root / "db" / "models.py", root / "bootstrap.py"}

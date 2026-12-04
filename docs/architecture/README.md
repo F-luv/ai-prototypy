@@ -5,7 +5,7 @@
                                │  ▲            ▲
                          唤醒  ▼  │ 实时事件    │ 领任务、写记录
                               Redis ◄──── Worker 进程
-                                              ├─ Claude Runtime ─► Claude
+                                              ├─ Claude Runtime ─► 本机转发口 ─► Claude
                                               ├─ Generic Runtime ► OpenAI / DeepSeek / 本地模型
                                               └─ 工具网关 ───────► MCP 服务
 ```
@@ -37,7 +37,20 @@
 4. 需要时，等用户点“同意”。
 
 Claude 另外还有三道：不加载内置工具、Hook 拦截、`can_use_tool` 判断。
-Claude 子进程拿不到 MCP 地址、MCP 密钥和平台密钥。
+Claude 子进程拿不到 MCP 地址、MCP 密钥、模型 API Key 和平台密钥。
+
+## 调用模型要过的检查
+
+1. 路由、模型、供应商都启用。
+2. 团队有这个模型的授权。发消息时查一次，真正运行前再查一次。
+3. 主机在白名单里，真实 IP 允许访问。每次建立连接都查。
+
+| 供应商 | 协议 | Runtime |
+|---|---|---|
+| Anthropic | Anthropic Messages | Claude |
+| OpenAI、DeepSeek、OpenAI 兼容、本地模型 | OpenAI Chat Completions | Generic |
+
+设计原因和改配置的影响见 [ADR 9](../adr/0009-model-center.md)。
 
 ## 取消任务
 
@@ -82,6 +95,8 @@ Worker 定期续租。超过 30 秒没续，任务标记为失败（`WORKER_LOST
 | 任命负责人 | 能 | 能，不能任命自己 | 不能 | 不能 |
 | 重置已进团队的账号密码 | 能 | 不能 | 不能 | 不能 |
 
+管理模型（配置、密钥、测试、授权）要 `model:manage` 权限。使用模型要 `agent:use`，加上团队的 Agent 授权和模型授权。新模型默认没有授权给任何团队。管理模型不等于能用模型，也不能看别人的对话。
+
 加入过团队的账号（包括已经离开的），只有平台管理员能重置密码。
 账号还在用临时密码时，不能给它增加“设密码的人”自己没有的权限。
 
@@ -102,6 +117,6 @@ Worker 定期续租。超过 30 秒没续，任务标记为失败（`WORKER_LOST
 
 ## 以后怎么扩展
 
-- 接新模型：实现 `AgentRuntime`，在 `runtime/registry.py` 登记。
+- 接新协议：在 `model/protocols.py` 登记，实现 `AgentRuntime`，在 `runtime/registry.py` 登记。
 - 接 OA 审批：实现 `ApprovalProvider`，替换 `UserApproval`。
 - 换成 Temporal：替换 `executor.claim` 和 `worker.py`，其他不动。

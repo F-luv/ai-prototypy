@@ -21,5 +21,6 @@ export const STATUS: Record<string, [string, TagType]> = {
 export const PROVIDERS: Record<string, string> = {
   anthropic: 'Anthropic Claude', openai: 'OpenAI', deepseek: 'DeepSeek', openai_compatible: 'OpenAI 兼容', local: '本地模型',
 }
+export const PROTOCOLS: Record<string, string> = { anthropic_messages: 'Anthropic Messages', openai_chat: 'OpenAI Chat Completions' }
 export const RUNTIMES: Record<string, string> = { claude: 'Claude Runtime', generic: 'Generic Runtime' }
 export const isActive = (s: string) => ['PENDING', 'QUEUED', 'RUNNING', 'WAITING_APPROVAL'].includes(s)

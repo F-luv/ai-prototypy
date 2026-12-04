@@ -20,7 +20,7 @@ from app.modules.execution import states, stream
 from app.modules.execution.models import Execution
 from app.modules.execution.recorder import Recorder
 from app.modules.identity import public as identity
-from app.modules.model import service as models
+from app.modules.model import public as models
 from app.modules.organization import public as organization
 from app.modules.permission import public as permission
 from app.modules.runtime.base import RuntimeFailure, RuntimeRequest, RuntimeResult, Turn
@@ -191,7 +191,7 @@ class ExecutionRunner:
                 raise AppError("Agent 已停用", code="AGENT_DISABLED")
             version = await db.get(AgentVersion, e.agent_version_id)
             history, user_input, resume = await load_history(db, e)
-            model = await models.resolve_for_runtime(db, e.model_id)
+            model = await models.resolve_for_runtime(db, e.model_id, e.team_id)
         gateway = ToolGateway(e.id, e.team_id, version, self.recorder, UserApproval(self.recorder, self.worker_id))
         req = RuntimeRequest(
             execution_id=e.id,

@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.model_errors import SAFE_TEXTS, TEXTS
 from app.core.logging import mask, redact
 from app.modules.agent.access import granted
 from app.modules.conversation.models import Conversation
@@ -28,18 +29,12 @@ _ERRORS = {
     "AGENT_DISABLED": "Agent 已停用",
     "MAX_TURNS": "已达到最大轮数，任务没有完成",
     "EMPTY_RESULT": "模型没有返回内容",
+    **TEXTS,
     "MODEL_ERROR": "模型服务出错",
+    "MODEL_DISABLED": "模型已停用",
+    "MODEL_NOT_GRANTED": "团队没有使用这个模型的授权",
     "MODEL_LENGTH": "模型输出超过长度上限",
     "MODEL_REFUSED": "模型拒绝回答",
-}
-# 平台自己写死的模型错误，不含内容，管理者排查要用
-_MODEL_ERRORS = {
-    "密钥无效（401）",
-    "密钥没有权限（403）",
-    "模型或接口地址不存在（404）",
-    "请求过多或额度不足（429）",
-    "连接超时",
-    "无法连接到模型服务",
 }
 _TOOL_ERRORS = {
     "DENIED": "工具没有授权，或参数不正确",
@@ -74,8 +69,9 @@ async def readable(db: AsyncSession, ctx: AccessContext, rows: Sequence[Executio
 def error_text(code: str | None, raw: str | None, full: bool) -> str | None:
     if full:
         return mask(raw)
-    if raw in _MODEL_ERRORS:
-        return raw
+    # 平台写死的模型错误不含内容，管理者排查要用。“：”后面是供应商原文，不给
+    if raw and (safe := raw.split("：")[0]) in SAFE_TEXTS:
+        return safe
     return _ERRORS.get(code or "", "执行失败") if code or raw else None
 
 

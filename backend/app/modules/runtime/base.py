@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.core.errors import AppError
-from app.modules.model.service import ResolvedModel
+from app.modules.model.public import ResolvedModel
 
 
 class RuntimeFailure(AppError):

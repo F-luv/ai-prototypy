@@ -6,6 +6,7 @@
   3. can_use_tool：不预先放行任何工具，每次都要经过这里
   4. 工具网关：再按数据库里的最新授权检查一遍
 MCP 服务由平台代理，Claude 子进程拿不到 MCP 地址和密钥。
+模型也由平台代理（见 relay.py），Claude 子进程拿不到真正的 API Key。
 """
 
 import asyncio
@@ -14,6 +15,7 @@ import json
 import os
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +35,9 @@ from claude_agent_sdk import (
     create_sdk_mcp_server,
 )
 
+from app.adapters.claude.relay import ModelRelay
+from app.adapters.model_errors import scrub
 from app.core.config import get_settings
-from app.core.logging import redact
 from app.modules.runtime.base import (
     AgentRuntime,
     EventSink,
@@ -69,6 +72,14 @@ def build_env(req: RuntimeRequest, home: Path) -> dict[str, str]:
         "ENABLE_TOOL_SEARCH": "false",  # 工具都直接给出，不用 SDK 的延迟加载
         "MCP_TOOL_TIMEOUT": str((get_settings().execution_timeout_seconds + 60) * 1000),
     }
+    return env
+
+
+def model_env(m: Any) -> dict[str, str]:
+    """模型参数。Claude SDK 只能通过环境变量设置，而且只影响这个子进程。"""
+    env = {"API_TIMEOUT_MS": str(m.timeout_seconds * 1000)}
+    if m.max_output_tokens:
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(m.max_output_tokens)
     return env
 
 
@@ -119,7 +130,7 @@ def build_options(req: RuntimeRequest, tools: ToolInvoker, home: Path, on_stderr
         model=req.model.model_name,
         max_turns=req.max_turns,
         cwd=home / "workspace",
-        env=build_env(req, home),
+        env=build_env(req, home) | model_env(req.model),
         include_partial_messages=True,
         # 用户输入原样发送，防止 "@/etc/passwd" 被当成读文件
         verbatim_prompts=True,
@@ -182,6 +193,19 @@ class ClaudeRuntime(AgentRuntime):
         if req.resume_session_id and not await asyncio.to_thread(_session_exists, home, req.resume_session_id):
             req.resume_session_id = None
 
+        async with ModelRelay(req.model) as relay:
+            local = replace(req, model=replace(req.model, base_url=relay.url, api_key=relay.token))
+            try:
+                return await self._run(local, sink, tools, home, req.model.api_key)
+            except RuntimeFailure as e:
+                # 转发口知道模型服务真正返回了什么，比 SDK 的说法准确
+                if e.code == "MODEL_ERROR" and relay.failure:
+                    raise RuntimeFailure(relay.failure.full, code=relay.failure.code) from e
+                raise
+
+    async def _run(
+        self, req: RuntimeRequest, sink: EventSink, tools: ToolInvoker, home: Path, secret: str | None
+    ) -> RuntimeResult:
         errors: list[str] = []
         usage = _Usage(req.model.model_name, sink)
         client = ClaudeSDKClient(build_options(req, tools, home, errors.append))
@@ -189,7 +213,7 @@ class ClaudeRuntime(AgentRuntime):
         try:
             await client.connect()
             await client.query(render_prompt(req))
-            result = await self._consume(client, sink, usage)
+            result = await self._consume(client, sink, usage, secret)
             status = "success"
             return result
         except asyncio.CancelledError:
@@ -199,13 +223,15 @@ class ClaudeRuntime(AgentRuntime):
                     await client.interrupt()
             raise
         except ClaudeSDKError as e:
-            detail = redact(" ".join(errors)[-300:] or str(e)[:300])
+            detail = scrub(" ".join(errors)[-300:] or str(e)[:300], secret)
             raise RuntimeFailure(f"Claude 运行失败：{detail}", code="MODEL_ERROR") from e
         finally:
             await usage.close(status)
             await client.disconnect()  # 关闭并等待子进程退出
 
-    async def _consume(self, client: ClaudeSDKClient, sink: EventSink, usage: _Usage) -> RuntimeResult:
+    async def _consume(
+        self, client: ClaudeSDKClient, sink: EventSink, usage: _Usage, secret: str | None
+    ) -> RuntimeResult:
         last_text = ""
         async for msg in client.receive_response():
             if isinstance(msg, StreamEvent):
@@ -224,17 +250,17 @@ class ClaudeRuntime(AgentRuntime):
                         await sink.note(last_text)
                         last_text = ""
             elif isinstance(msg, ResultMessage):
-                return self._finish(msg, last_text)
+                return self._finish(msg, last_text, secret)
         raise RuntimeFailure("Claude 进程提前结束", code="MODEL_ERROR")
 
     @staticmethod
-    def _finish(msg: ResultMessage, text: str) -> RuntimeResult:
+    def _finish(msg: ResultMessage, text: str, secret: str | None) -> RuntimeResult:
         if msg.subtype == "error_max_turns":
             raise RuntimeFailure("已达到最大轮数，任务没有完成", code="MAX_TURNS")
         if msg.stop_reason == "refusal":
             raise RuntimeFailure("模型拒绝回答", code="MODEL_REFUSED")
         if msg.is_error or msg.subtype != "success":
-            detail = redact(str(msg.result or "; ".join(msg.errors or []) or msg.subtype)[:300])
+            detail = scrub(str(msg.result or "; ".join(msg.errors or []) or msg.subtype), secret)
             raise RuntimeFailure(f"Claude 运行失败：{detail}", code="MODEL_ERROR")
         return RuntimeResult(msg.result or text, msg.session_id)
 

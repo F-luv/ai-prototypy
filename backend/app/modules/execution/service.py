@@ -17,7 +17,7 @@ from app.modules.execution import states, stream, visibility
 from app.modules.execution.models import Execution, ExecutionEvent, ModelCall, ToolCall
 from app.modules.execution.schemas import CancelOut, EventOut, ExecutionDetail, ExecutionOut, ModelCallOut, ToolCallOut
 from app.modules.identity import public as identity
-from app.modules.model.models import ModelDeployment
+from app.modules.model import public as model_center
 from app.modules.organization import public as organization
 from app.modules.permission.context import AccessContext
 
@@ -58,7 +58,7 @@ async def to_out(db: AsyncSession, ctx: AccessContext, rows: list[Execution]) ->
 
     agents = await names(AgentDefinition.id, AgentDefinition.name, {r.agent_id for r in rows})
     versions = await names(AgentVersion.id, AgentVersion.version_no, {r.agent_version_id for r in rows})
-    models = await names(ModelDeployment.id, ModelDeployment.name, {r.model_id for r in rows})
+    models = await model_center.names(db, {r.model_id for r in rows})
     users = await identity.accounts(db, {r.user_id for r in rows})
     teams = await organization.team_names(db, {r.team_id for r in rows})
     readable = await visibility.readable(db, ctx, rows)

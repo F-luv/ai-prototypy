@@ -8,6 +8,7 @@ x-hosts: &hosts
   AAP_MODEL_EGRESS_HOSTS: fake-llm,api.anthropic.com,api.openai.com,api.deepseek.com
   AAP_MCP_EGRESS_HOSTS: demo-mcp
   AAP_ALLOW_INSECURE_HTTP_HOSTS: fake-llm,demo-mcp
+  AAP_MODEL_INTERNAL_HOSTS: fake-llm
 services:
   backend: { environment: *hosts }
   worker: { environment: *hosts }

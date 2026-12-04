@@ -7,10 +7,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.modules.agent.models import AgentDefinition
 from app.modules.execution.models import Execution, ModelCall, ToolCall
-from app.modules.model.models import ModelDeployment
+from app.modules.model import public as models
 
 _INPUT = func.coalesce(func.sum(ModelCall.input_tokens + ModelCall.cache_read_tokens + ModelCall.cache_write_tokens), 0)
 _OUTPUT = func.coalesce(func.sum(ModelCall.output_tokens), 0)
+
+
+async def _by_model(db: AsyncSession, stmt) -> list[dict[str, Any]]:
+    found = [dict(r) for r in (await db.execute(stmt)).mappings()]
+    names = await models.names(db, {r["deployment_id"] for r in found})
+    return [{"name": names[r.pop("deployment_id")], **r} for r in found]
 
 
 async def usage(db: AsyncSession, days: int) -> dict[str, Any]:
@@ -24,17 +30,17 @@ async def usage(db: AsyncSession, days: int) -> dict[str, Any]:
     errors = func.coalesce(func.sum(case((ModelCall.status == "error", 1), else_=0)), 0).label("errors")
     return {
         "daily": await rows(select(day, *cols).where(ModelCall.created_at >= since).group_by(day).order_by(day)),
-        "by_model": await rows(
+        "by_model": await _by_model(
+            db,
             select(
-                ModelDeployment.name.label("name"),
+                ModelCall.deployment_id,
                 *cols,
                 errors,
                 cast(func.avg(ModelCall.duration_ms), type_=ModelCall.duration_ms.type).label("avg_duration_ms"),
             )
-            .join(ModelDeployment, ModelDeployment.id == ModelCall.deployment_id)
             .where(ModelCall.created_at >= since)
-            .group_by(ModelDeployment.name)
-            .order_by(_OUTPUT.desc())
+            .group_by(ModelCall.deployment_id)
+            .order_by(_OUTPUT.desc()),
         ),
         "by_agent": await rows(
             select(AgentDefinition.name.label("name"), *cols)

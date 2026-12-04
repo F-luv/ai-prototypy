@@ -20,17 +20,20 @@ export interface AuditLog {
   resource_id: string | null; outcome: string; detail: Record<string, unknown>; ip: string | null; trace_id: string | null
 }
 export interface Provider {
-  id: string; name: string; provider_type: string; base_url: string; status: string
+  id: string; name: string; provider_type: string; api_protocol: string; base_url: string; status: string
   has_credential: boolean; api_key_masked: string | null
 }
 export interface Deployment {
   id: string; provider_id: string; provider_name: string; provider_type: string; name: string; model_name: string
-  model_type: string; capabilities: string[]; status: string
-  last_test_at: string | null; last_test_ok: boolean | null; last_test_message: string | null
+  model_type: string; capabilities: string[]; status: string; api_protocol: string; runtime_type: string
+  max_output_tokens: number | null; temperature: number | null; timeout_seconds: number | null
+  scope: string; team_ids: string[]; test_state: 'untested' | 'passed' | 'failed' | 'stale'
+  verified_capabilities: Record<string, boolean>; last_test_at: string | null; last_test_ok: boolean | null
+  last_test_message: string | null; last_test_code: string | null; last_test_latency_ms: number | null
 }
 export interface ModelRoute {
   id: string; code: string; name: string; deployment_id: string; deployment_name: string
-  provider_type: string; is_default: boolean; status: string
+  provider_type: string; runtime_type: string; is_default: boolean; status: string
 }
 export interface McpServer {
   id: string; code: string; name: string; description: string; transport: string; url: string | null

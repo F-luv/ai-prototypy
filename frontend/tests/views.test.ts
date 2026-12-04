@@ -11,7 +11,9 @@ import router from '@/router'
 import { useAuth } from '@/stores/auth'
 import { useChat } from '@/stores/chat'
 import { newRun } from '@/stores/run'
-import type { Me, UsableAgent } from '@/types'
+import type { Deployment, Me, Provider, UsableAgent } from '@/types'
+import Deployments from '@/views/models/Deployments.vue'
+import Providers from '@/views/models/Providers.vue'
 import Teams from '@/views/system/Teams.vue'
 import Login from '@/views/Login.vue'
 import ChatPanel from '@/views/workbench/ChatPanel.vue'
@@ -172,5 +174,86 @@ describe('执行详情', () => {
     const text = await open(false)
     expect(text).toContain('demo / add')
     expect(text).toContain('参数和结果只有本人能看')
+  })
+})
+
+describe('模型中心', () => {
+  const page = <T,>(items: T[]) => ({ items, total: items.length, page: 1, size: 20 })
+  const provider: Provider = { id: 'p', name: '供应商甲', provider_type: 'deepseek', api_protocol: 'openai_chat', base_url: 'https://a.com', status: 'enabled', has_credential: true, api_key_masked: '****1234' }
+  const deployment: Deployment = {
+    id: 'd', provider_id: 'p', provider_name: '供应商甲', provider_type: 'deepseek', api_protocol: 'openai_chat', runtime_type: 'generic', name: '模型甲', model_name: 'm',
+    model_type: 'chat', capabilities: ['tools', 'vision'], status: 'enabled', max_output_tokens: null, temperature: 0.5, timeout_seconds: null, scope: 'team', team_ids: ['t'],
+    test_state: 'stale', verified_capabilities: {}, last_test_at: '2026-01-01T00:00:00Z', last_test_ok: true, last_test_message: '连接成功', last_test_code: 'OK', last_test_latency_ms: 5,
+  }
+  const click = async (text: string) => {
+    ;[...document.querySelectorAll('button')].reverse().find((b) => b.textContent?.trim() === text)!.click()
+    await flushPromises()
+  }
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    vi.spyOn(api.modelApi, 'providers').mockResolvedValue(page([provider]))
+    vi.spyOn(api.systemApi, 'teamOptions').mockResolvedValue([{ id: 't', name: '一队' }])
+  })
+
+  it('打开列表不会测试模型；改过配置显示需重新测试；没验证的能力不冒充已确认', async () => {
+    const test = vi.spyOn(api.modelApi, 'testDeployment')
+    vi.spyOn(api.modelApi, 'deployments').mockResolvedValue(page([deployment, { ...deployment, id: 'd2', test_state: 'passed', verified_capabilities: { tools: true } }]))
+    const w = render(Deployments)
+    await flushPromises()
+    expect(test).not.toHaveBeenCalled()
+    expect(w.text()).toContain('需重新测试')
+    expect(w.text()).toContain('1 个团队')
+    expect(w.findAll('[title="已通过测试确认"]')).toHaveLength(1)
+    expect(w.findAll('[title="管理员声明，还没验证"]')).toHaveLength(3)
+  })
+  it('新建模型默认没有授权任何团队；没授权的显示未授权', async () => {
+    vi.spyOn(api.modelApi, 'deployments').mockResolvedValue(page([{ ...deployment, team_ids: [] }]))
+    const create = vi.spyOn(api.modelApi, 'createDeployment').mockResolvedValue(null)
+    const w = render(Deployments)
+    await flushPromises()
+    expect(w.text()).toContain('未授权')
+    await click('添加模型')
+    const inputs = [...document.querySelectorAll<HTMLInputElement>('.el-dialog .el-form-item.is-required input:not([role=combobox])')]
+    for (const i of inputs) { i.value = 'm'; i.dispatchEvent(new Event('input')) }
+    await click('保存')
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ provider_id: 'p', scope: 'team', team_ids: [] }))
+  })
+  it('编辑模型会带上授权和参数，不改供应商', async () => {
+    vi.spyOn(api.modelApi, 'deployments').mockResolvedValue(page([deployment]))
+    const update = vi.spyOn(api.modelApi, 'updateDeployment').mockResolvedValue(null)
+    render(Deployments)
+    await flushPromises()
+    await click('编辑')
+    await click('保存')
+    expect(update).toHaveBeenCalledWith('d', { name: '模型甲', model_name: 'm', model_type: 'chat', capabilities: ['tools', 'vision'], scope: 'team', team_ids: ['t'], max_output_tokens: null, temperature: 0.5, timeout_seconds: null })
+  })
+  it('不填密钥就不发送；改地址必须重填；关闭弹窗清掉密钥', async () => {
+    const update = vi.spyOn(api.modelApi, 'updateProvider').mockResolvedValue(null)
+    render(Providers)
+    await flushPromises()
+    const input = (n: number) => [...document.querySelectorAll<HTMLInputElement>('.el-dialog input')].filter((i) => !i.readOnly && i.getAttribute('role') !== 'combobox')[n]!
+    const fill = async (n: number, v: string) => { input(n).value = v; input(n).dispatchEvent(new Event('input')); await flushPromises() }
+    await click('编辑')
+    await click('保存')
+    expect(update).toHaveBeenLastCalledWith('p', { name: '供应商甲', base_url: 'https://a.com' })
+    await click('编辑')
+    await fill(1, 'https://b.com')
+    await click('保存')
+    expect(update).toHaveBeenCalledTimes(1)
+    await fill(2, 'sk-typed-key')
+    await click('取消')
+    await new Promise((r) => setTimeout(r, 400))
+    await click('编辑')
+    expect(input(2).value).toBe('')
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('sk-typed-key')
+  })
+  it('清除密钥要先确认，调用单独的接口', async () => {
+    const clear = vi.spyOn(api.modelApi, 'clearCredential').mockResolvedValue(null)
+    render(Providers)
+    await flushPromises()
+    await click('清除密钥')
+    expect(clear).not.toHaveBeenCalled()
+    await click('OK')
+    expect(clear).toHaveBeenCalledWith('p')
   })
 })

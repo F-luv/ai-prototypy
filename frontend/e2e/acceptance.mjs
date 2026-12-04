@@ -87,6 +87,10 @@ try {
   for (const d of deps) await admin.call('POST', '/models/routes', { code: d.provider_type, name: d.name, deployment_id: d.id })
   const teamA = await admin.call('POST', '/teams', { name: '勘察一队', code: 'team-a' })
   const teamB = await admin.call('POST', '/teams', { name: '勘察二队', code: 'team-b' })
+  // 新模型默认没有授权，要明确授权给一队
+  await p.reload()
+  await p.getByRole('cell', { name: '未授权' }).nth(1).waitFor()
+  for (const x of deps) await admin.call('PATCH', `/models/deployments/${x.id}`, { scope: 'team', team_ids: [teamA.id] })
   const roles = await admin.call('GET', '/roles')
   const member = roles.find((r) => r.code === 'member').id
   for (const [u, t] of [['alice', teamA], ['bob', teamB]]) {

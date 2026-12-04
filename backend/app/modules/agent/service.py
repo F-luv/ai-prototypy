@@ -17,7 +17,7 @@ from app.modules.audit import service as audit
 from app.modules.capability import service as capability
 from app.modules.capability.models import ToolDefinition
 from app.modules.mcp.models import McpServer
-from app.modules.model import service as models
+from app.modules.model import public as models
 from app.modules.organization import public as organization
 from app.modules.permission.context import AccessContext
 from app.modules.skill import service as skills
@@ -26,9 +26,9 @@ from app.modules.skill.models import AgentSkillBinding, SkillDefinition
 _BINDINGS = ("model_route_id", "tool_ids", "skill_ids", "grant_team_ids")
 
 
-def check_runtime(runtime_type: str, provider_type: str) -> None:
-    """Claude Runtime 只跑 Claude；其他模型走 Generic Runtime。"""
-    if (runtime_type == "claude") != (provider_type == "anthropic"):
+def check_runtime(runtime_type: str, model: models.ModelInfo) -> None:
+    """模型能在哪个 Runtime 里跑，由模型中心决定。"""
+    if runtime_type != model.runtime_type:
         raise BadRequest("运行时与模型不匹配：Claude 模型用 Claude Runtime，其他模型用 Generic Runtime")
 
 
@@ -76,7 +76,8 @@ async def list_managed(db: AsyncSession, ctx: AccessContext, page: int, size: in
 
 
 async def _save_bindings(db: AsyncSession, ctx: AccessContext, a: AgentDefinition, data: AgentConfig) -> None:
-    check_runtime(data.runtime_type, await models.provider_type_of(db, data.model_route_id))
+    check_runtime(data.runtime_type, await models.info_of_route(db, data.model_route_id))
+    await models.require_granted(db, data.model_route_id, a.team_id)
     await capability.ensure_usable(db, a.team_id, set(data.tool_ids))
     await skills.ensure_usable(db, a.team_id, set(data.skill_ids))
     grants = set(data.grant_team_ids) - {a.team_id}
@@ -135,8 +136,7 @@ async def snapshot(db: AsyncSession, ctx: AccessContext, a: AgentDefinition, kin
     route_id = await db.scalar(select(AgentModelBinding.model_route_id).where(AgentModelBinding.agent_id == a.id))
     if not route_id:
         raise BadRequest("请先绑定模型")
-    check_runtime(a.runtime_type, await models.provider_type_of(db, route_id))
-    await models.resolve_route(db, route_id)
+    check_runtime(a.runtime_type, await models.resolve_route(db, route_id, a.team_id))
     tool_ids = set(await _ids(db, AgentToolBinding.tool_id, AgentToolBinding.agent_id == a.id))
     await capability.ensure_usable(db, a.team_id, tool_ids)
     tool_rows = await db.execute(

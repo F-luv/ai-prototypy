@@ -15,11 +15,13 @@
 9. 新的外部地址必须经过 `core/egress.py` 的白名单检查。
 
 10. 团队 ID 不代表权限。能不能访问，要看本人现在是不是成员、团队有没有停用。
-11. `identity`、`organization`、`permission`、`audit` 的表，别的模块不能直接用，只能走 `public.py`。
+11. `identity`、`organization`、`permission`、`audit`、`model` 的表，别的模块不能直接用，只能走 `public.py`。
 12. 越权访问用 `Forbidden` 或 `Concealed` 抛出，系统会自动记审计。
 13. 改用户角色、账号状态、角色权限之前，先调用 `permission.serialize_grants`。
 14. 长连接要定期重新确认权限。
 15. 执行记录的返回内容一律经过 `execution/visibility.py`。管理身份不能看内容。
+16. 访问模型只能用 `adapters/model_http.py` 创建客户端，不能自己建。Claude 子进程只能连转发口。
+17. 给别人看的模型错误只用 `adapters/model_errors.py` 里写死的文字，不能用供应商原文。
 
 ## 代码放哪里
 

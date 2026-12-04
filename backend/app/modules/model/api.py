@@ -24,8 +24,10 @@ Manage = require("model:manage")
 
 
 @router.get("/providers", response_model=ApiResponse[Page[ProviderOut]], dependencies=[Manage])
-async def list_providers(db: Db, page: PageNo = 1, size: PageSize = 20, keyword: str = ""):
-    items, total = await service.list_providers(db, page, size, keyword)
+async def list_providers(
+    db: Db, page: PageNo = 1, size: PageSize = 20, keyword: str = "", status: str = "", provider_type: str = ""
+):
+    items, total = await service.list_providers(db, page, size, keyword, status, provider_type)
     return ok(Page(items=items, total=total, page=page, size=size))
 
 
@@ -45,9 +47,22 @@ async def delete_provider(provider_id: uuid.UUID, ctx: Ctx, db: Db):
     return ok()
 
 
+@router.delete("/providers/{provider_id}/credential", response_model=ApiResponse[ProviderOut], dependencies=[Manage])
+async def clear_credential(provider_id: uuid.UUID, ctx: Ctx, db: Db):
+    """清除 API Key。保留原密钥请用 PATCH，且不传 api_key。"""
+    return ok(await service.clear_credential(db, ctx, provider_id))
+
+
 @router.get("/deployments", response_model=ApiResponse[Page[DeploymentOut]], dependencies=[Manage])
-async def list_deployments(db: Db, page: PageNo = 1, size: PageSize = 20, keyword: str = "", status: str = ""):
-    items, total = await service.list_deployments(db, page, size, keyword, status)
+async def list_deployments(
+    db: Db,
+    page: PageNo = 1,
+    size: PageSize = 20,
+    keyword: str = "",
+    status: str = "",
+    provider_id: uuid.UUID | None = None,
+):
+    items, total = await service.list_deployments(db, page, size, keyword, status, provider_id)
     return ok(Page(items=items, total=total, page=page, size=size))
 
 
@@ -74,10 +89,10 @@ async def test_deployment(deployment_id: uuid.UUID, ctx: Ctx, db: Db):
 
 @router.get("/routes", response_model=ApiResponse[list[RouteOut]])
 async def list_routes(ctx: Ctx, db: Db):
-    """模型管理员看全部；Agent 开发者只看启用的，用于绑定。"""
+    """模型管理员看全部；Agent 开发者只看启用的、自己团队能用的，用于绑定。"""
     if not (ctx.has("model:manage") or ctx.has("agent:manage")):
         raise Forbidden("没有权限执行此操作")
-    return ok(await service.list_routes(db, only_enabled=not ctx.has("model:manage")))
+    return ok(await service.list_routes(db, None if ctx.has("model:manage") else ctx.team_ids))
 
 
 @router.post("/routes", response_model=ApiResponse[RouteOut], dependencies=[Manage])
