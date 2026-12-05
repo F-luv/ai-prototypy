@@ -83,7 +83,8 @@ class Env:
         return {c["Name"]: (c["Id"], c["State"]["StartedAt"], c["Image"], c["RestartCount"]) for c in rows}
 
     def images(self):
-        return docker("images", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}").split("\n")
+        # 排序后再比：同一秒打包的两个镜像，docker 列出的先后顺序不固定
+        return sorted(docker("images", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}").split("\n"))
 
     def volumes(self):
         return sorted(docker("volume", "ls", "-q", "--filter", f"name={self.project}").split())
@@ -181,7 +182,7 @@ def test_01_first_start_without_project_images(env):
     assert not [x for x in env.images() if env.tag in x]
     out = env.ok(env.a, "up")
     assert "已启动" in out and "pull access denied" not in out
-    assert env.db("select version_num from alembic_version") == "0007"
+    assert env.db("select version_num from alembic_version") == "0008"
     assert env.db("select count(*) from agent_version") == "2"
     assert oct(env.file().stat().st_mode)[-3:] == "600"
     call = env.login()

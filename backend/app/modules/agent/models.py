@@ -30,6 +30,7 @@ class AgentDefinition(AuditedMixin, Base):
         CheckConstraint(
             "(status = 'archived') = (archived_at is not null)", name="ck_agent_definition_archived_fields"
         ),
+        CheckConstraint("revision >= 0", name="ck_agent_definition_revision"),
     )
     team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sys_team.id"), index=True)
     code: Mapped[str] = mapped_column(String(50), unique=True)
@@ -45,6 +46,8 @@ class AgentDefinition(AuditedMixin, Base):
     )
     archived_at: Mapped[datetime | None] = mapped_column()
     archived_by: Mapped[uuid.UUID | None] = mapped_column()
+    # 草稿每改一次、每发布一次都加 1。保存和发布要带上看到的 revision，对不上说明别人改过
+    revision: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
 class AgentVersion(IdMixin, Base):
@@ -72,6 +75,33 @@ class AgentVersion(IdMixin, Base):
     skills: Mapped[list[Any]] = mapped_column()
     release_note: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[uuid.UUID | None] = mapped_column()
+
+
+class AgentVersionModel(Base):
+    """版本锁定的模型。每个版本一行，只能插入，数据库触发器禁止修改和删除。
+
+    state=pinned：锁定了模型和行为指纹，运行前核对；unresolvable：迁移时查不到模型，不能执行。
+    source：publish 发布时、test 调试时、migration 升级时按当时的路由补记（不是当初发布时的配置）。
+    config 是不含密钥的配置副本，包括显示名和当时的超时，只用于展示和追溯。"""
+
+    __tablename__ = "agent_version_model"
+    __table_args__ = (
+        CheckConstraint("source in ('publish','test','migration')", name="ck_agent_version_model_source"),
+        CheckConstraint("state in ('pinned','unresolvable')", name="ck_agent_version_model_state"),
+        CheckConstraint(
+            "(state = 'pinned') = (deployment_id is not null and fingerprint is not null)",
+            name="ck_agent_version_model_pinned",
+        ),
+    )
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agent_version.id"), primary_key=True)
+    deployment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("model_deployment.id"), index=True)
+    route_id: Mapped[uuid.UUID | None] = mapped_column()
+    source: Mapped[str] = mapped_column(String(20))
+    state: Mapped[str] = mapped_column(String(20))
+    fp_version: Mapped[int] = mapped_column()
+    fingerprint: Mapped[str | None] = mapped_column(String(64))
+    config: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
 
 
 class AgentModelBinding(IdMixin, Base):

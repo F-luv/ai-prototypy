@@ -43,7 +43,14 @@ const unarchive = (a: Agent) => confirmThen(`取消归档 ${a.name}？取消后�
         <el-table-column label="运行时" width="140"><template #default="{ row }">{{ RUNTIMES[row.runtime_type] }}</template></el-table-column>
         <el-table-column label="工具" width="70"><template #default="{ row }">{{ row.tool_ids.length }}</template></el-table-column>
         <el-table-column label="状态" width="90"><template #default="{ row }"><StatusTag :status="row.status" /></template></el-table-column>
-        <el-table-column label="线上版本" width="90"><template #default="{ row }"><el-button v-if="row.current_version_no" link type="primary" @click="versions = row">v{{ row.current_version_no }}</el-button><span v-else class="muted">未发布</span></template></el-table-column>
+        <el-table-column label="线上版本" width="150">
+          <template #default="{ row }">
+            <el-button v-if="row.current_version_no" link type="primary" @click="versions = row">v{{ row.current_version_no }}</el-button>
+            <span v-else class="muted">未发布</span>
+            <div v-if="row.model_changed"><el-tag type="danger" size="small" title="线上版本锁定的模型配置改过，不能再运行">模型已改，要重新发布</el-tag></div>
+            <div v-else-if="row.current_version_no && row.has_unpublished_changes"><el-tag type="warning" size="small">有未发布的修改</el-tag></div>
+          </template>
+        </el-table-column>
         <el-table-column label="更新时间" width="170"><template #default="{ row }">{{ formatTime(row.updated_at) }}</template></el-table-column>
         <el-table-column label="操作" width="300" fixed="right">
           <template #default="{ row }">
@@ -65,7 +72,7 @@ const unarchive = (a: Agent) => confirmThen(`取消归档 ${a.name}？取消后�
     </div>
     <AgentForm v-model="formOpen" :agent="editing" @saved="reload" />
     <AgentTest v-model="testing" />
-    <AgentVersions v-model="versions" />
+    <AgentVersions v-model="versions" @changed="reload" />
     <AgentPublish v-model="publishing" @published="reload" />
   </div>
 </template>

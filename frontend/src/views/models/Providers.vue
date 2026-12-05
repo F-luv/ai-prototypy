@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { withImpactConfirm } from '@/utils/impact'
 import type { FormInstance } from 'element-plus'
 import { computed, reactive, ref } from 'vue'
 import { modelApi } from '@/api'
@@ -31,7 +32,12 @@ function edit(p: Provider | null) {
 function save() {
   const key = data.api_key ? { api_key: data.api_key } : {}
   const body = { name: data.name, base_url: data.base_url, ...key }
-  return submit(form.value, () => editing.value ? modelApi.updateProvider(editing.value.id, body) : modelApi.createProvider({ ...body, provider_type: data.provider_type }), reload)
+  const id = editing.value?.id
+  // 改接口地址会影响锁定了旧配置的 Agent 版本：先确认影响再改
+  const save = () => id
+    ? withImpactConfirm((token, silent) => modelApi.updateProvider(id, { ...body, confirm_token: token }, { silent }))
+    : modelApi.createProvider({ ...body, provider_type: data.provider_type })
+  return submit(form.value, save, reload)
 }
 </script>
 <template>

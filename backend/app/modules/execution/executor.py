@@ -13,7 +13,8 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.session import get_sessionmaker
 from app.modules.agent import access
-from app.modules.agent.models import AgentDefinition, AgentVersion
+from app.modules.agent.models import AgentDefinition, AgentVersion, AgentVersionModel
+from app.modules.agent.versions import required_capabilities
 from app.modules.capability.approval import UserApproval
 from app.modules.capability.gateway import ToolGateway
 from app.modules.conversation.models import Conversation, Message
@@ -202,10 +203,24 @@ class ExecutionRunner:
                 if not await db.scalar(select(access.granted(agent.id, e.team_id))):
                     raise AppError("这个团队已经没有这个 Agent 的授权", code="AGENT_NOT_GRANTED")
             version = await db.get(AgentVersion, e.agent_version_id)
-            if not await models.route_enabled(db, version.model_route_id):
-                raise AppError("Agent 绑定的模型路由已停用", code="MODEL_DISABLED")
+            # 按版本锁定的模型运行，不看路由。任务记下的模型必须就是锁定的那个
+            pin = await db.get(AgentVersionModel, version.id)
+            if pin is None or pin.deployment_id != e.model_id:
+                raise AppError("任务的模型和版本锁定的不一致，不能执行", code="MODEL_CHANGED")
             history, user_input, resume = await load_history(db, e)
-            model = await models.resolve_for_runtime(db, e.model_id, e.team_id)
+            # 检查（启用、授权、指纹、能力）和真正请求用的是同一份读出的配置
+            model = await models.resolve_pinned(
+                db, pin.deployment_id, pin.fingerprint, e.team_id,
+                required_capabilities(version.tools, version.permission_policy),
+            )  # fmt: skip
+            # 记下实际用的配置：进指纹的字段通过版本的锁定记录查；超时不进指纹，单独记
+            await db.execute(
+                update(Execution)
+                .where(Execution.id == e.id)
+                .values(model_fingerprint=pin.fingerprint, model_fp_version=pin.fp_version,
+                        model_timeout_seconds=model.timeout_seconds)
+            )  # fmt: skip
+            await db.commit()
         gateway = ToolGateway(e.id, e.team_id, version, self.recorder, UserApproval(self.recorder, self.worker_id))
         req = RuntimeRequest(
             execution_id=e.id,

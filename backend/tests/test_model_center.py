@@ -10,7 +10,7 @@ import httpx2
 import pytest
 from conftest import PASSWORD
 from model_kit import check, error, get_model, hang, html, model, provider, upstream
-from platform_kit import ask, send, start, wait_done
+from platform_kit import ask, revision, send, start, wait_done
 from sqlalchemy import select, text
 
 from app.adapters.claude import runtime as claude_runtime
@@ -514,10 +514,16 @@ async def test_grant_is_enforced_everywhere(limited, worker, as_user):
     await grant()
     for path, body in ((f"/conversations/{c}/messages", {"content": "x"}), (f"/conversations/{c}/rerun", {})):
         assert (await alice.post(path, body, expect=400))["code"] == "MODEL_NOT_GRANTED"
-    # 发布走统一检查，错误码是 AGENT_CHECK_FAILED，原因在 details 里
-    r = await plat.admin.post(f"/agents/{a['id']}/publish", {}, expect=400)
-    assert r["code"] == "AGENT_CHECK_FAILED" and "MODEL_NOT_GRANTED" in {e["code"] for e in r["details"]["errors"]}
-    r = await plat.admin.put(f"/agents/{a['id']}", a["_body"] | {"grant_team_ids": []}, expect=400)
+    # 草稿没改过，发布直接说“没有要发布的修改”；统一检查里能看到缺模型授权
+    r = await plat.admin.post(f"/agents/{a['id']}/publish", {"expected_revision": await revision(a["id"])}, expect=409)
+    assert r["code"] == "NOTHING_TO_PUBLISH"
+    report = await plat.admin.get(f"/agents/{a['id']}/check")
+    assert "MODEL_NOT_GRANTED" in {e["code"] for e in report["draft"]["errors"]}
+    r = await plat.admin.put(
+        f"/agents/{a['id']}",
+        a["_body"] | {"grant_team_ids": [], "expected_revision": await revision(a["id"])},
+        expect=400,
+    )
     assert r["code"] == "MODEL_NOT_GRANTED"
     t = await plat.admin.post("/conversations/test", {"agent_id": a["id"]})
     await plat.admin.post(f"/conversations/{t['id']}/messages", {"content": "x"}, expect=400)
@@ -552,13 +558,16 @@ async def test_queued_task_rechecks_model(limited, as_user, change):
 
 @pytest.mark.parametrize("what", ["deployments", "providers", "routes"])
 async def test_disabled_model_rejects_new_messages(plat, as_user, what):
-    """模型、供应商、路由任何一层停用，都不能再发消息。"""
+    """模型、供应商停用，都不能再发消息。已发布版本锁定了模型，停用路由不影响它（路由只管草稿和新发布）。"""
     alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
     a = await plat.published()
     c = await start(alice, a["id"], plat.team_a)
     d = next(x for x in (await plat.admin.get("/models/deployments"))["items"] if x["name"] == "generic")
     ids = {"deployments": d["id"], "providers": d["provider_id"], "routes": plat.routes["generic"]}
     await plat.admin.patch(f"/models/{what}/{ids[what]}", {"status": "disabled"})
+    if what == "routes":
+        await alice.post(f"/conversations/{c}/messages", {"content": "hi"})
+        return
     r = await alice.post(f"/conversations/{c}/messages", {"content": "hi"}, expect=400)
     assert r["code"] == "MODEL_DISABLED"
 
@@ -638,7 +647,7 @@ async def test_every_model_endpoint_needs_model_manage(plat, as_user, admin, wit
                 r = await u.http.request(m.upper(), url, json=None if m == "get" else {})
                 assert r.status_code == 403, f"{m} {path}"
             checked += 1
-    assert checked == 13
+    assert checked == 15
 
 
 async def test_model_admin_cannot_read_content(plat, worker, as_user, with_perms):
@@ -822,7 +831,14 @@ async def test_params_sent_only_when_set(plat, worker, as_user, ptype, name):
         c = await start(alice, a["id"], plat.team_a)
         await ask(alice, c, "你好")
         assert not {"max_tokens", "max_completion_tokens", "temperature"} & set(up.seen[-1]["body"])
-        await plat.admin.patch(f"/models/deployments/{d['id']}", {"max_output_tokens": 777, "temperature": 0})
+        # 改了会影响已发布版本的参数：先确认，再重新发布，新参数才生效
+        change = {"max_output_tokens": 777, "temperature": 0}
+        r = await plat.admin.patch(f"/models/deployments/{d['id']}", change, expect=409)
+        await plat.admin.patch(f"/models/deployments/{d['id']}", change | {"confirm_token": r["details"]["token"]})
+        assert (await alice.post(f"/conversations/{c}/messages", {"content": "你好"}, expect=400))["code"] == (
+            "MODEL_CHANGED"
+        )
+        await plat.admin.post(f"/agents/{a['id']}/publish", {"expected_revision": await revision(a["id"])})
         await ask(alice, c, "你好")
         sent = {k: v for k, v in up.seen[-1]["body"].items() if "token" in k or k == "temperature"}
         assert sent == {name: 777, "temperature": 0}

@@ -12,26 +12,38 @@ from app.modules.model import service
 from app.modules.model.models import ModelDeployment, ModelRoute
 from app.modules.model.protocols import runtime_for
 from app.modules.model.service import (
+    Pin,
     ResolvedModel,
     RouteHealth,
+    check_pinned,
+    lock_deployment,
     lock_route,
+    missing_capability,
     missing_grants,
-    route_enabled,
+    pin_route,
+    pinned_health,
+    resolve_pinned,
     route_health,
 )
 
 __all__ = [
     "ModelInfo",
+    "Pin",
     "ResolvedModel",
     "RouteHealth",
+    "check_pinned",
     "info_of_route",
+    "lock_deployment",
     "lock_route",
+    "missing_capability",
     "missing_grants",
     "names",
+    "pin_route",
+    "pinned_health",
     "require_granted",
     "resolve_for_runtime",
+    "resolve_pinned",
     "resolve_route",
-    "route_enabled",
     "route_health",
     "route_model_names",
 ]

@@ -33,7 +33,7 @@ class Platform:
     async def published(self, runtime="generic", tools=(), **kw):
         """发布并启用。第一次发布后默认是停用的。"""
         a = await self.agent(runtime, tools, **kw)
-        a["version"] = await self.admin.post(f"/agents/{a['id']}/publish", {})
+        a["version"] = await self.admin.post(f"/agents/{a['id']}/publish", {"expected_revision": a["revision"]})
         await self.admin.post(f"/agents/{a['id']}/enable")
         return a
 
@@ -74,6 +74,17 @@ async def build(admin, fake_llm, demo_mcp) -> Platform:
         p.tools[t["tool_name"]] = t["id"]
         await admin.patch(f"/tools/{t['id']}", {"enabled": True, "team_ids": [p.team_a]})
     return p
+
+
+async def revision(agent_id) -> int:
+    """草稿现在的 revision，直接从数据库读，不受调用者权限影响。保存、发布要带上它。"""
+    import uuid
+
+    from app.db.session import get_sessionmaker
+    from app.modules.agent.models import AgentDefinition
+
+    async with get_sessionmaker()() as s:
+        return (await s.get(AgentDefinition, uuid.UUID(agent_id))).revision
 
 
 async def start(user, agent_id, team_id):

@@ -64,11 +64,13 @@
 | POST | `/api/v1/models/providers` |
 | PATCH | `/api/v1/models/providers/{provider_id}` |
 | DELETE | `/api/v1/models/providers/{provider_id}` |
+| GET | `/api/v1/models/providers/{provider_id}/impact` |
 | DELETE | `/api/v1/models/providers/{provider_id}/credential` |
 | GET | `/api/v1/models/deployments` |
 | POST | `/api/v1/models/deployments` |
 | PATCH | `/api/v1/models/deployments/{deployment_id}` |
 | DELETE | `/api/v1/models/deployments/{deployment_id}` |
+| GET | `/api/v1/models/deployments/{deployment_id}/impact` |
 | POST | `/api/v1/models/deployments/{deployment_id}/test` |
 | GET | `/api/v1/models/routes` |
 | POST | `/api/v1/models/routes` |
@@ -92,6 +94,10 @@
 | POST | `/api/v1/agents/{agent_id}/archive` |
 | POST | `/api/v1/agents/{agent_id}/unarchive` |
 | GET | `/api/v1/agents/{agent_id}/versions` |
+| GET | `/api/v1/agents/{agent_id}/versions/{version_id}` |
+| GET | `/api/v1/agents/{agent_id}/diff` |
+| POST | `/api/v1/agents/{agent_id}/versions/{version_id}/restore-preview` |
+| POST | `/api/v1/agents/{agent_id}/versions/{version_id}/restore` |
 
 ## 会话
 

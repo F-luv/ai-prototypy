@@ -24,6 +24,11 @@ class AgentConfig(InputSchema):
     grant_team_ids: list[uuid.UUID] = []
 
 
+class AgentUpdate(AgentConfig):
+    # 打开编辑时看到的 revision。对不上说明别人改过，返回 409 AGENT_EDIT_CONFLICT
+    expected_revision: int = Field(ge=0)
+
+
 class AgentIn(AgentConfig):
     code: str = Field(pattern=r"^[a-z0-9][a-z0-9_\-]{1,49}$")
     team_id: uuid.UUID
@@ -31,6 +36,13 @@ class AgentIn(AgentConfig):
 
 class PublishIn(InputSchema):
     release_note: str = Field("", max_length=2000)
+    expected_revision: int = Field(ge=0)
+
+
+class RestoreIn(InputSchema):
+    expected_revision: int = Field(ge=0)
+    # 预览返回的摘要。预览之后有变化就拒绝
+    digest: str = Field(min_length=64, max_length=64)
 
 
 class AgentOut(Schema):
@@ -48,6 +60,10 @@ class AgentOut(Schema):
     current_version_id: uuid.UUID | None
     current_version_no: int | None = None
     archived_at: datetime | None = None
+    revision: int = 0
+    has_unpublished_changes: bool = False
+    # 线上版本锁定的模型配置改过，或者查不到：要重新发布才能用
+    model_changed: bool = False
     created_at: datetime
     updated_at: datetime
     model_route_id: uuid.UUID | None = None
@@ -69,6 +85,8 @@ class VersionOut(Schema):
     release_note: str
     created_at: datetime
     created_by: uuid.UUID | None
+    # 锁定的模型。接口地址只给能管理模型的人
+    model: dict[str, Any] | None = None
 
 
 class UsableAgent(Schema):

@@ -153,8 +153,8 @@ describe('统一表格', () => {
 
 describe('执行详情', () => {
   const call = { id: 't', tool_name: 'add', server_code: 'demo', status: 'SUCCESS', error_message: null, duration_ms: 5, created_at: '', execution_id: 'e' }
-  const open = async (visible: boolean) => {
-    vi.spyOn(api.executionApi, 'detail').mockResolvedValue({ id: 'e', status: 'COMPLETED', is_owner: visible, content_visible: visible, result: null } as never)
+  const open = async (visible: boolean, extra: Record<string, unknown> = {}) => {
+    vi.spyOn(api.executionApi, 'detail').mockResolvedValue({ id: 'e', status: 'COMPLETED', is_owner: visible, content_visible: visible, result: null, ...extra } as never)
     vi.spyOn(api.executionApi, 'toolCalls').mockResolvedValue([{ ...call, arguments: visible ? { q: '我的参数' } : null, result: visible ? '我的结果' : null }])
     vi.spyOn(api.executionApi, 'modelCalls').mockResolvedValue([])
     vi.spyOn(api.executionApi, 'events').mockResolvedValue([])
@@ -174,6 +174,13 @@ describe('执行详情', () => {
     const text = await open(false)
     expect(text).toContain('demo / add')
     expect(text).toContain('参数和结果只有本人能看')
+  })
+  it('没有模型配置记录时不说成已经调用过模型', async () => {
+    expect(await open(true, { status: 'QUEUED', model_trace: null })).toContain('还没开跑')
+    const done = await open(true, { status: 'FAILED', model_trace: null })
+    expect(done).toContain('没有记录')
+    expect(done).toContain('没有调用模型')
+    expect(await open(true, { model_trace: { model_name: 'm', api_protocol: 'openai_chat', timeout_seconds: 30, fingerprint: 'abc' } })).toContain('看下面的“模型调用”')
   })
 })
 
@@ -225,7 +232,28 @@ describe('模型中心', () => {
     await flushPromises()
     await click('编辑')
     await click('保存')
-    expect(update).toHaveBeenCalledWith('d', { name: '模型甲', model_name: 'm', model_type: 'chat', capabilities: ['tools', 'vision'], scope: 'team', team_ids: ['t'], max_output_tokens: null, temperature: 0.5, timeout_seconds: null })
+    // 第一次提交不带确认凭证，出错先不弹提示，由“确认影响”的流程决定
+    expect(update).toHaveBeenCalledWith('d', { name: '模型甲', model_name: 'm', model_type: 'chat', capabilities: ['tools', 'vision'], scope: 'team', team_ids: ['t'], max_output_tokens: null, temperature: 0.5, timeout_seconds: null }, { silent: true })
+  })
+  it('改模型会影响已发布的 Agent：先列出影响，确认后带上凭证再提交', async () => {
+    vi.spyOn(api.modelApi, 'deployments').mockResolvedValue(page([deployment]))
+    const impact = { token: 'tok', immediate: [{ agent_id: 'a', code: 'a', name: '客服助手', version_no: 3, kind: 'published' }], potential: [], others: true }
+    const update = vi.spyOn(api.modelApi, 'updateDeployment')
+      .mockRejectedValueOnce(new ApiError('要确认', 'MODEL_CHANGE_NEEDS_CONFIRM', 409, '', impact))
+      .mockResolvedValue(null)
+    render(Deployments)
+    await flushPromises()
+    await click('编辑')
+    await click('保存')
+    expect(document.body.textContent).toContain('客服助手（v3）')
+    expect(document.body.textContent).toContain('还有你看不到的 Agent')
+    expect(document.body.textContent).toContain('马上受影响（正在使用）')
+    expect(document.body.textContent).toContain('会拒绝新的执行')
+    expect(document.body.textContent).toContain('直到重新发布与新配置一致的版本')
+    expect(update).toHaveBeenCalledTimes(1)
+    await click('确认修改')
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(update.mock.calls[1]![1]).toMatchObject({ confirm_token: 'tok' })
   })
   it('不填密钥就不发送；改地址必须重填；关闭弹窗清掉密钥', async () => {
     const update = vi.spyOn(api.modelApi, 'updateProvider').mockResolvedValue(null)
@@ -235,7 +263,7 @@ describe('模型中心', () => {
     const fill = async (n: number, v: string) => { input(n).value = v; input(n).dispatchEvent(new Event('input')); await flushPromises() }
     await click('编辑')
     await click('保存')
-    expect(update).toHaveBeenLastCalledWith('p', { name: '供应商甲', base_url: 'https://a.com' })
+    expect(update).toHaveBeenLastCalledWith('p', { name: '供应商甲', base_url: 'https://a.com' }, { silent: true })
     await click('编辑')
     await fill(1, 'https://b.com')
     await click('保存')

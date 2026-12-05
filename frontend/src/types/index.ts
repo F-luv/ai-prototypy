@@ -57,6 +57,12 @@ export interface AgentConfig {
 export interface Agent extends Omit<AgentConfig, 'model_route_id'> {
   id: string; team_id: string; team_name: string; code: string; status: string
   current_version_no: number | null; updated_at: string; model_route_id: string | null; archived_at: string | null
+  /** 草稿每改一次、每发布一次加 1。保存和发布要带上，对不上说明别人改过 */
+  revision: number
+  /** 草稿和线上版本的有效配置不一样（包括路由换了模型） */
+  has_unpublished_changes: boolean
+  /** 线上版本锁定的模型配置改过或查不到，要重新发布 */
+  model_changed: boolean
 }
 export interface CheckItem { code: string; message: string }
 export interface CheckReport { ok: boolean; errors: CheckItem[]; warnings: CheckItem[] }
@@ -66,7 +72,22 @@ export interface AgentVersion {
   id: string; version_no: number; runtime_type: string; system_prompt: string; max_turns: number
   permission_policy: string; tools: { tool_name: string; server_code: string }[]
   skills: { name: string; version_no: number }[]; release_note: string; created_at: string
+  model: PinnedModel | null
 }
+/** 版本锁定的模型。base_url 只给能管理模型的人 */
+export interface PinnedModel {
+  source: 'publish' | 'test' | 'migration'; state: 'pinned' | 'unresolvable'; changed: boolean
+  deployment_name?: string; model_name?: string; provider_type?: string; api_protocol?: string; model_type?: string
+  max_output_tokens?: number | null; temperature?: number | null; base_url?: string
+  fingerprint: string | null; created_at: string
+}
+export interface DiffChange { field: string; label: string; before: unknown; after: unknown; note?: string }
+export interface AgentDiff { base: string; target: string; changes: DiffChange[] }
+export interface RestoreItem { kind: string; status: 'ok' | 'changed' | 'unusable' | 'missing' | 'kept'; name: string; detail: string }
+export interface RestorePlan { version_no: number; revision: number; items: RestoreItem[]; digest: string }
+export interface ImpactAgent { agent_id: string; code: string; name: string; version_no: number; kind: string }
+/** 改模型配置的影响：immediate 马上受影响，potential 停用或归档、以后可能受影响，others 还有看不到的 */
+export interface Impact { token?: string; immediate: ImpactAgent[]; potential: ImpactAgent[]; others: boolean }
 export interface UsableAgent {
   id: string; name: string; description: string; runtime_type: string; version_no: number
   model_name: string; tool_names: string[]; team_ids: string[]
@@ -80,6 +101,8 @@ export interface Execution {
   error_code: string | null; error_message: string | null; input_tokens: number; output_tokens: number
   cancel_requested_at: string | null; terminated_at: string | null; created_at: string
   result?: string | null; trace_id?: string | null; is_owner?: boolean; content_visible?: boolean
+  /** 这次实际用的模型配置。升级前的旧记录为空；base_url 只给能管理模型的人 */
+  model_trace?: Record<string, unknown> | null
 }
 export interface ExecEvent { seq: number; event_type: string; payload: Record<string, unknown>; created_at: string }
 export interface ToolCallBrief {

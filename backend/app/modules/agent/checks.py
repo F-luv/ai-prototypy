@@ -17,7 +17,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequest
-from app.modules.agent.models import AgentDefinition, AgentGrant, AgentModelBinding, AgentToolBinding, AgentVersion
+from app.modules.agent import versions
+from app.modules.agent.models import (
+    AgentDefinition,
+    AgentGrant,
+    AgentModelBinding,
+    AgentToolBinding,
+    AgentVersion,
+    AgentVersionModel,
+)
 from app.modules.capability import service as capability
 from app.modules.model import public as models
 from app.modules.organization import public as organization
@@ -60,6 +68,8 @@ class Target:
     tool_ids: frozenset[uuid.UUID]
     skill_ids: frozenset[uuid.UUID]
     permission_policy: str
+    # 已发布版本：锁定的模型和指纹。草稿为 None，看路由
+    pin: AgentVersionModel | None = None
 
 
 async def team_list(db: AsyncSession, viewer: AccessContext, team_ids: set[uuid.UUID]) -> str:
@@ -85,7 +95,7 @@ async def draft_target(db: AsyncSession, a: AgentDefinition) -> Target:
     return Target(a.team_id, a.runtime_type, route, tools, skill_ids, a.permission_policy)
 
 
-def version_target(a: AgentDefinition, v: AgentVersion) -> Target:
+def version_target(a: AgentDefinition, v: AgentVersion, pin: AgentVersionModel | None) -> Target:
     return Target(
         a.team_id,
         v.runtime_type,
@@ -93,6 +103,7 @@ def version_target(a: AgentDefinition, v: AgentVersion) -> Target:
         frozenset(uuid.UUID(t["tool_id"]) for t in v.tools),
         frozenset(uuid.UUID(s["skill_id"]) for s in v.skills),
         v.permission_policy,
+        pin,
     )
 
 
@@ -101,13 +112,25 @@ async def inspect(db: AsyncSession, viewer: AccessContext, a: AgentDefinition, t
     r = Report()
     if not await organization.is_active_team(db, a.team_id):
         r.error("TEAM_DISABLED", "归属团队已停用")
-    if t.route_id is None:
+    if t.pin is not None:
+        # 已发布版本：看锁定的模型本身，路由停用不影响
+        if t.pin.state != "pinned":
+            r.error("MODEL_UNRESOLVABLE", "这个版本查不到锁定的模型，不能执行，请重新发布")
+            return r
+        await models.lock_deployment(db, t.pin.deployment_id)
+        m = await models.pinned_health(db, t.pin.deployment_id)
+        if not m.enabled:
+            r.error("MODEL_DISABLED", "锁定的模型或它的供应商已停用")
+        if m.fingerprint != t.pin.fingerprint:
+            r.error("MODEL_CHANGED", "模型配置在发布后改过，这个版本不能再运行，请重新发布")
+    elif t.route_id is None:
         r.error("NO_MODEL", "还没有绑定模型")
         return r
-    await models.lock_route(db, t.route_id)
-    m = await models.route_health(db, t.route_id)
-    if not m.enabled:
-        r.error("MODEL_DISABLED", "绑定的模型已停用（路由、模型或供应商）")
+    else:
+        await models.lock_route(db, t.route_id)
+        m = await models.route_health(db, t.route_id)
+        if not m.enabled:
+            r.error("MODEL_DISABLED", "绑定的模型已停用（路由、模型或供应商）")
     if m.runtime_type != t.runtime_type:
         r.error("RUNTIME_MISMATCH", "运行时与模型不匹配：Claude 模型用 Claude Runtime，其他模型用 Generic Runtime")
     teams = {t.team_id} | await shared_teams(db, a.id)
@@ -150,11 +173,10 @@ def _check_capabilities(r: Report, m: models.RouteHealth, t: Target) -> None:
     if t.permission_policy == "no_tools":
         r.warn("TOOLS_UNUSED", "绑定了工具，但权限策略是“不使用工具”，这些工具不会被调用")
         return
-    # 必须用工具：没声明就不行；测试结果说不支持，声明了也不行
-    if "tools" not in m.declared:
-        r.error("CAPABILITY_MISSING", "绑定了工具，但模型没有声明支持工具调用")
-    elif m.verified.get("tools") is False:
-        r.error("CAPABILITY_FAILED", "绑定了工具，但最近一次测试连接显示这个模型不支持工具调用")
+    # 和发消息、Worker 开跑前用同一条规则：没声明不行；测试说不支持，声明了也不行
+    need = versions.required_capabilities(t.tool_ids, t.permission_policy)
+    if problem := models.missing_capability(m.declared, m.verified, need):
+        r.error(problem[0], f"绑定了工具，但{problem[1]}")
 
 
 async def check_draft(db: AsyncSession, viewer: AccessContext, a: AgentDefinition, *, need_key: bool) -> Report:
@@ -165,4 +187,4 @@ async def check_current(db: AsyncSession, viewer: AccessContext, a: AgentDefinit
     if not a.current_version_id:
         return None
     v = await db.get(AgentVersion, a.current_version_id)
-    return await inspect(db, viewer, a, version_target(a, v), need_key=True)
+    return await inspect(db, viewer, a, version_target(a, v, await versions.pin_of(db, v.id)), need_key=True)

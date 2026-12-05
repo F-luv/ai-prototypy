@@ -49,6 +49,6 @@ for code, name, ptype, url, model, runtime in (
         "model_route_id": r["id"], "system_prompt": "你是测试助手，回答尽量简短。做加法时必须用工具。",
         "tool_ids": [add],
     })  # fmt: skip
-    call("POST", f"/agents/{a['id']}/publish", {})
+    call("POST", f"/agents/{a['id']}/publish", {"expected_revision": a["revision"]})
 print("已建好：团队、示例工具、两个模型、两条路由、两个 Agent。还没有 API Key")
 print("两个 Agent 发布后是停用的。填好 API Key 后，到“Agent 管理”里点“启用”")

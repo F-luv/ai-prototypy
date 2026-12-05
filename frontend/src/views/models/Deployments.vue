@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { withImpactConfirm } from '@/utils/impact'
 import { ElMessage, type FormInstance } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { modelApi, systemApi } from '@/api'
@@ -42,7 +43,12 @@ async function edit(d: Deployment | null) {
 function save() {
   const { provider_id, ...fields } = data
   const body = { ...fields, temperature: noTemperature.value ? null : data.temperature }
-  return submit(form.value, () => (editing.value ? modelApi.updateDeployment(editing.value.id, body) : modelApi.createDeployment({ ...body, provider_id })), reload)
+  const id = editing.value?.id
+  // 改模型名、类型、温度、输出长度会影响锁定了旧配置的 Agent 版本：先确认影响再改
+  const save = () => id
+    ? withImpactConfirm((token, silent) => modelApi.updateDeployment(id, { ...body, confirm_token: token }, { silent }))
+    : modelApi.createDeployment({ ...body, provider_id })
+  return submit(form.value, save, reload)
 }
 const toggle = (d: Deployment) => {
   const on = d.status === 'enabled'

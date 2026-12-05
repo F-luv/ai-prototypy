@@ -81,7 +81,7 @@ async def test_debug_needs_object_level_manage_and_hides_existence(plat, as_user
         ("GET", "/agents/{id}", None),
         ("GET", "/agents/{id}/check", None),
         ("GET", "/agents/{id}/versions", None),
-        ("POST", "/agents/{id}/publish", {}),
+        ("POST", "/agents/{id}/publish", {"expected_revision": 0}),
     ):
 
         def fill(x, i):
@@ -241,7 +241,10 @@ async def test_enabled_agent_cannot_publish_a_version_it_could_not_enable(plat, 
     assert await status_of(plat, a["id"]) == "enabled"
     assert await current_version(db, a["id"]) == v1
     assert await version_count(db, a["id"]) == 1
-    assert await config_of(plat, a["id"]) == draft, "不能悄悄改草稿"
+    now = await config_of(plat, a["id"])
+    assert {k: v for k, v in now.items() if k != "expected_revision"} == {
+        k: v for k, v in draft.items() if k != "expected_revision"
+    }, "不能悄悄改草稿"
     assert (await ask(alice, conv, "还在吗"))["status"] == "COMPLETED"
 
 
@@ -253,6 +256,27 @@ async def test_disabled_agent_may_publish_without_key_and_stays_disabled(plat):
     assert (await publish(plat.admin, a["id"]))["version_no"] == 2
     assert await status_of(plat, a["id"]) == "disabled"
     assert (await plat.admin.post(f"/agents/{a['id']}/enable", expect=400))["code"] == "AGENT_CHECK_FAILED"
+
+
+async def pin_version(conn, version_id, route_id):
+    """直接往数据库插版本时，同一个事务里也要插锁定记录，否则提交时被数据库拦下。指纹用真实算法算。"""
+    from types import SimpleNamespace
+
+    from app.modules.model import fingerprint as fp
+
+    row = await conn.fetchrow(
+        """select d.id, d.model_name, d.model_type, d.max_output_tokens, d.temperature, p.id as provider_id,
+           p.provider_type, p.api_protocol, p.base_url from model_route r join model_deployment d on d.id = r.deployment_id
+           join model_provider p on p.id = d.provider_id where r.id = $1""",
+        route_id,
+    )  # fmt: skip
+    p = SimpleNamespace(id=row["provider_id"], provider_type=row["provider_type"], api_protocol=row["api_protocol"],
+                        base_url=row["base_url"])  # fmt: skip
+    await conn.execute(
+        """insert into agent_version_model (version_id, deployment_id, route_id, source, state, fp_version,
+           fingerprint, config) values ($1, $2, $3, 'publish', 'pinned', 1, $4, '{}')""",
+        version_id, row["id"], route_id, fp.of(p, SimpleNamespace(**dict(row))),
+    )  # fmt: skip
 
 
 NEW_VERSION = """insert into agent_version (id, agent_id, kind, version_no, runtime_type, model_route_id,
@@ -273,6 +297,7 @@ async def test_enable_waits_for_publish_in_progress_and_checks_the_new_version(p
         aid = uuid.UUID(a["id"])
         await conn.execute("select id from agent_definition where id = $1 for update", aid)
         v2 = await conn.fetchval(NEW_VERSION, aid, uuid.UUID(r["id"]))
+        await pin_version(conn, v2, uuid.UUID(r["id"]))
         await conn.execute("update agent_definition set current_version_id = $1 where id = $2", v2, aid)
         enable = asyncio.create_task(plat.admin.post(f"/agents/{a['id']}/enable", expect=400))
         await asyncio.sleep(0.5)
@@ -317,6 +342,7 @@ async def test_delete_waits_for_first_publish_in_progress(plat):
         aid = uuid.UUID(a["id"])
         await conn.execute("select id from agent_definition where id = $1 for update", aid)
         v = await conn.fetchval(NEW_VERSION.replace(", 2,", ", 1,"), aid, uuid.UUID(plat.routes["generic"]))
+        await pin_version(conn, v, uuid.UUID(plat.routes["generic"]))
         await conn.execute(
             "update agent_definition set current_version_id = $1, status = 'disabled' where id = $2", v, aid
         )
@@ -538,6 +564,7 @@ async def test_debug_snapshot_waits_for_agent_change_in_progress(plat, db, chang
             await conn.execute("update agent_definition set status = 'deleted', code = 'del-race' where id = $1", aid)
         else:  # 第一次发布
             v = await conn.fetchval(NEW_VERSION.replace(", 2,", ", 1,"), aid, uuid.UUID(plat.routes["generic"]))
+            await pin_version(conn, v, uuid.UUID(plat.routes["generic"]))
             await conn.execute(
                 "update agent_definition set current_version_id = $1, status = 'disabled' where id = $2", v, aid
             )

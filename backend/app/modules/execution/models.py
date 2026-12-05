@@ -50,6 +50,11 @@ class Execution(IdMixin, Base):
     lease_expires_at: Mapped[datetime | None] = mapped_column()
     runtime_session_id: Mapped[str | None] = mapped_column(String(100))
     trace_id: Mapped[str | None] = mapped_column(String(64))
+    # 实际运行用的模型配置。进指纹的字段（地址、模型名等）和版本锁定的那份相同，开跑前核对过，
+    # 通过版本查；超时不进指纹，所以单独记。旧记录为空，不补。
+    model_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    model_fp_version: Mapped[int | None] = mapped_column()
+    model_timeout_seconds: Mapped[int | None] = mapped_column()
 
 
 class ExecutionEvent(IdMixin, Base):

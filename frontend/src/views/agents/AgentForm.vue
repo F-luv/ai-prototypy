@@ -49,7 +49,11 @@ function pickRoute() {
 }
 function save() {
   const { code, team_id, ...config } = data
-  return submit(form.value, () => (props.agent ? agentApi.update(props.agent.id, config) : agentApi.create({ code, team_id, ...config })), () => { open.value = false; emit('saved') })
+  // 带上打开编辑时看到的 revision：别人这期间改过或发布过，服务器会拒绝，不会悄悄覆盖
+  const save = () => props.agent
+    ? agentApi.update(props.agent.id, { ...config, expected_revision: props.agent.revision })
+    : agentApi.create({ code, team_id, ...config })
+  return submit(form.value, save, () => { open.value = false; emit('saved') })
 }
 </script>
 <template>

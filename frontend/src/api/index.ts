@@ -1,5 +1,5 @@
 import type * as T from '@/types'
-import { del, get, patch, post, put } from './http'
+import { del, get, patch, post, put, type Options } from './http'
 
 type P = Record<string, unknown>
 export const authApi = {
@@ -34,12 +34,12 @@ export const systemApi = {
 export const modelApi = {
   providers: (p: P) => get<T.Page<T.Provider>>('/models/providers', p),
   createProvider: (d: P) => post('/models/providers', d),
-  updateProvider: (id: string, d: P) => patch(`/models/providers/${id}`, d),
+  updateProvider: (id: string, d: P, o?: Options) => patch(`/models/providers/${id}`, d, o),
   deleteProvider: (id: string) => del(`/models/providers/${id}`),
   clearCredential: (id: string) => del(`/models/providers/${id}/credential`),
   deployments: (p: P) => get<T.Page<T.Deployment>>('/models/deployments', p),
   createDeployment: (d: P) => post('/models/deployments', d),
-  updateDeployment: (id: string, d: P) => patch(`/models/deployments/${id}`, d),
+  updateDeployment: (id: string, d: P, o?: Options) => patch(`/models/deployments/${id}`, d, o),
   deleteDeployment: (id: string) => del(`/models/deployments/${id}`),
   testDeployment: (id: string) => post<{ ok: boolean; code: string; message: string; latency_ms: number; verified: Record<string, boolean> }>(`/models/deployments/${id}/test`),
   routes: () => get<T.ModelRoute[]>('/models/routes'),
@@ -73,13 +73,19 @@ export const agentApi = {
   create: (d: P) => post<T.Agent>('/agents', d),
   update: (id: string, d: P) => put<T.Agent>(`/agents/${id}`, d),
   remove: (id: string) => del(`/agents/${id}`),
-  publish: (id: string, release_note: string) => post<T.AgentVersion>(`/agents/${id}/publish`, { release_note }),
+  publish: (id: string, release_note: string, expected_revision: number) =>
+    post<T.AgentVersion>(`/agents/${id}/publish`, { release_note, expected_revision }),
   check: (id: string) => get<T.AgentCheck>(`/agents/${id}/check`),
   enable: (id: string) => post(`/agents/${id}/enable`),
   disable: (id: string) => post(`/agents/${id}/disable`),
   archive: (id: string) => post(`/agents/${id}/archive`),
   unarchive: (id: string) => post(`/agents/${id}/unarchive`),
   versions: (id: string) => get<T.AgentVersion[]>(`/agents/${id}/versions`),
+  /** base、target 取 draft、current 或版本编号 */
+  diff: (id: string, base: string, target: string) => get<T.AgentDiff>(`/agents/${id}/diff`, { base, target }),
+  restorePreview: (id: string, vid: string) => post<T.RestorePlan>(`/agents/${id}/versions/${vid}/restore-preview`),
+  restore: (id: string, vid: string, expected_revision: number, digest: string) =>
+    post<T.Agent>(`/agents/${id}/versions/${vid}/restore`, { expected_revision, digest }),
 }
 export const chatApi = {
   list: (p: P) => get<T.Page<T.Conversation>>('/conversations', p),

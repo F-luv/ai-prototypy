@@ -6,9 +6,8 @@ from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import Concealed
-from app.modules.agent.models import AgentDefinition, AgentGrant, AgentVersion
+from app.modules.agent.models import AgentDefinition, AgentGrant, AgentVersion, AgentVersionModel
 from app.modules.agent.schemas import UsableAgent
-from app.modules.model import public as models
 from app.modules.permission.context import AccessContext
 
 
@@ -50,7 +49,10 @@ async def list_usable(db: AsyncSession, ctx: AccessContext) -> list[UsableAgent]
         .order_by(AgentDefinition.name)
     )
     rows = (await db.execute(stmt)).all()
-    names = await models.route_model_names(db, {v.model_route_id for _, v in rows})
+    # 用户看到的是线上版本锁定的模型，不是路由现在指向的
+    pins = {m.version_id: m for m in await db.scalars(
+        select(AgentVersionModel).where(AgentVersionModel.version_id.in_([v.id for _, v in rows]))
+    )}  # fmt: skip
     return [
         UsableAgent(
             id=a.id,
@@ -58,7 +60,7 @@ async def list_usable(db: AsyncSession, ctx: AccessContext) -> list[UsableAgent]
             description=a.description,
             runtime_type=v.runtime_type,
             version_no=v.version_no,
-            model_name=names[v.model_route_id],
+            model_name=pins[v.id].config.get("deployment_name", "") if v.id in pins else "",
             tool_names=[t["tool_name"] for t in v.tools],
             team_ids=sorted(mine & await teams_allowed(db, a)),
         )

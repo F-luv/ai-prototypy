@@ -34,6 +34,8 @@ class ProviderUpdate(InputSchema):
     # 不传或 null 都表示保留原密钥。清除要用单独的接口
     api_key: ApiKey | None = None
     status: Status | None = None
+    # 改动会影响锁定了旧配置的版本时，服务器先返回影响清单和确认凭证；确认后带上它再提交
+    confirm_token: str | None = Field(None, max_length=2000)
 
 
 class ProviderOut(Schema):
@@ -73,6 +75,7 @@ class DeploymentUpdate(InputSchema):
     timeout_seconds: Timeout | None = None
     scope: Scope | None = None
     team_ids: list[uuid.UUID] | None = Field(None, max_length=500)
+    confirm_token: str | None = Field(None, max_length=2000)
 
 
 class DeploymentOut(Schema):

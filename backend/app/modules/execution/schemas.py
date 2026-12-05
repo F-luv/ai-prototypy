@@ -81,6 +81,8 @@ class ExecutionDetail(ExecutionOut):
     trace_id: str | None = None
     is_owner: bool = False
     content_visible: bool = False
+    # 这次实际用的模型配置。升级前的旧记录没有，为空。接口地址只给能管理模型的人
+    model_trace: dict[str, Any] | None = None
 
 
 class CancelOut(Schema):

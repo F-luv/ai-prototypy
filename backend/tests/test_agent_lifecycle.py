@@ -8,7 +8,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
-from platform_kit import KEY, ask, send, start, wait_done
+from platform_kit import KEY, ask, revision, send, start, wait_done
 from sqlalchemy import select, text
 
 # ---- 帮手 ----
@@ -19,7 +19,9 @@ async def status_of(plat, agent_id):
 
 
 async def publish(user, agent_id, expect=200):
-    return await user.post(f"/agents/{agent_id}/publish", {}, expect=expect)
+    return await user.post(
+        f"/agents/{agent_id}/publish", {"expected_revision": await revision(agent_id)}, expect=expect
+    )
 
 
 async def config_of(plat, agent_id, **change):
@@ -27,7 +29,7 @@ async def config_of(plat, agent_id, **change):
     a = await plat.admin.get(f"/agents/{agent_id}")
     keys = ("name", "description", "runtime_type", "model_route_id", "system_prompt", "max_turns",
             "permission_policy", "tool_ids", "skill_ids", "grant_team_ids")  # fmt: skip
-    return {k: a[k] for k in keys} | change
+    return {k: a[k] for k in keys} | {"expected_revision": a["revision"]} | change
 
 
 async def deployment(plat, name):
@@ -83,6 +85,7 @@ async def test_publish_never_changes_enabled_state(plat, state):
     a = await plat.published()  # 发布并启用
     if state == "disabled":
         await plat.admin.post(f"/agents/{a['id']}/disable")
+    await plat.admin.put(f"/agents/{a['id']}", await config_of(plat, a["id"], system_prompt="第二版"))
     v = await publish(plat.admin, a["id"])
     assert v["version_no"] == 2 and await status_of(plat, a["id"]) == state
 
@@ -102,7 +105,7 @@ async def test_archive_blocks_everything_but_reading(plat, as_user, worker):
     # 管理：不能编辑、发布、调试、启用、删除
     for method, path, body in (
         ("PUT", f"/agents/{a['id']}", await config_of(plat, a["id"], name="改名")),
-        ("POST", f"/agents/{a['id']}/publish", {}),
+        ("POST", f"/agents/{a['id']}/publish", {"expected_revision": await revision(a["id"])}),
         ("POST", f"/agents/{a['id']}/enable", {}),
         ("POST", "/conversations/test", {"agent_id": a["id"]}),
     ):
@@ -167,8 +170,9 @@ async def test_admin_cannot_bypass_team_model_grant(limited):
 
 
 @pytest.mark.parametrize("who", ["draft", "online_version", "archived"])
-async def test_route_change_checks_every_affected_team(plat, who):
-    """换路由时，草稿和仍跟着路由走的线上版本，它们的归属团队和共享团队都要有新模型的授权。"""
+async def test_route_change_checks_every_affected_team(plat, db, who):
+    """换路由时，草稿的归属团队和共享团队都要有新模型的授权。
+    2.3.2 起已发布版本锁定了模型，不跟着路由走，所以只剩线上版本用着这条路由时可以换，线上版本仍用原来的模型。"""
     d2, _ = await new_model(plat, "only-a", scope="team", teams=[plat.team_a])
     if who == "draft":
         await plat.agent(team_id=plat.team_b)
@@ -179,6 +183,14 @@ async def test_route_change_checks_every_affected_team(plat, who):
             plat, a["id"], runtime_type="claude", model_route_id=plat.routes["claude"]))  # fmt: skip
         if who == "archived":
             await plat.admin.post(f"/agents/{a['id']}/archive")
+    if who != "draft":
+        before = await db.scalar(text("select deployment_id from agent_version_model where version_id = :v"),
+                                 {"v": a["version"]["id"]})  # fmt: skip
+        await plat.admin.patch(f"/models/routes/{plat.routes['generic']}", {"deployment_id": d2["id"]})
+        after = await db.scalar(text("select deployment_id from agent_version_model where version_id = :v"),
+                                {"v": a["version"]["id"]})  # fmt: skip
+        assert before == after != uuid.UUID(d2["id"]), "线上版本仍用原来的模型"
+        return
     r = await plat.admin.patch(f"/models/routes/{plat.routes['generic']}", {"deployment_id": d2["id"]}, expect=409)
     assert r["code"] == "ROUTE_TEAMS_NOT_GRANTED"
     # 不会自动补授权

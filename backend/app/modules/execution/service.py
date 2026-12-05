@@ -11,7 +11,7 @@ from app.core.errors import BadRequest, Concealed, Conflict
 from app.core.logging import mask
 from app.db.query import paginate
 from app.db.session import get_sessionmaker
-from app.modules.agent.models import AgentDefinition, AgentVersion
+from app.modules.agent.models import AgentDefinition, AgentVersion, AgentVersionModel
 from app.modules.audit import service as audit
 from app.modules.execution import states, stream, visibility
 from app.modules.execution.models import Execution, ExecutionEvent, ModelCall, ToolCall
@@ -109,7 +109,26 @@ async def detail(db: AsyncSession, ctx: AccessContext, execution_id: uuid.UUID) 
         trace_id=e.trace_id,
         is_owner=e.user_id == ctx.user_id,
         content_visible=full,
+        model_trace=await _model_trace(db, ctx, e),
     )
+
+
+async def _model_trace(db: AsyncSession, ctx: AccessContext, e: Execution) -> dict | None:
+    """实际用的模型配置。进指纹的字段开跑前核对过和版本锁定的一样，所以从锁定记录取；超时单独记在执行记录上。
+    不含密钥和请求头；接口地址只给能管理模型的人。"""
+    if e.model_fingerprint is None:
+        return None
+    pin = await db.get(AgentVersionModel, e.agent_version_id)
+    config = dict(pin.config) if pin else {}
+    if not (ctx.is_admin or ctx.has("model:manage")):
+        config.pop("base_url", None)
+    config.pop("timeout_seconds", None)  # 锁定时的超时，不一定是实际用的
+    return config | {
+        "deployment_id": str(e.model_id),
+        "fingerprint": e.model_fingerprint,
+        "fp_version": e.model_fp_version,
+        "timeout_seconds": e.model_timeout_seconds,
+    }
 
 
 async def _event_rows(db: AsyncSession, execution_id: uuid.UUID) -> list[ExecutionEvent]:

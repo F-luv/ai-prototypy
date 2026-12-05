@@ -18,6 +18,8 @@ class ModelProvider(AuditedMixin, Base):
     api_protocol: Mapped[str] = mapped_column(String(30))
     base_url: Mapped[str] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(String(20), default="enabled")
+    # 每改一次加 1，只增不减。影响确认凭证绑定它：A 改成 B 再改回 A，旧凭证也不能再用
+    revision: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
 class ModelCredential(AuditedMixin, Base):
@@ -56,6 +58,8 @@ class ModelDeployment(AuditedMixin, Base):
     # 测试时的配置指纹。和现在的不同，说明改过配置，要重新测试
     last_test_fingerprint: Mapped[str | None] = mapped_column(String(64))
     verified_capabilities: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    # 每改一次加 1，只增不减，作用同供应商的 revision
+    revision: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
 class ModelGrant(IdMixin, Base):

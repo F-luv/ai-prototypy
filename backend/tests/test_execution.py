@@ -147,10 +147,12 @@ async def test_one_active_execution_per_conversation(plat, alice):
 async def test_version_pinning(plat, worker, alice, db):
     a, c = await conv_of(plat, alice, system_prompt="版本一")
     e1 = await ask(alice, c, "x")
-    await plat.admin.put(f"/agents/{a['id']}", a["_body"] | {"system_prompt": "版本二"})
+    await plat.admin.put(
+        f"/agents/{a['id']}", a["_body"] | {"system_prompt": "版本二", "expected_revision": a["revision"] + 1}
+    )
     e2 = await ask(alice, c, "y")
     assert e2["agent_version_id"] == e1["agent_version_id"], "没发布的修改不能生效"
-    await plat.admin.post(f"/agents/{a['id']}/publish", {})
+    await plat.admin.post(f"/agents/{a['id']}/publish", {"expected_revision": a["revision"] + 2})
     e3 = await ask(alice, c, "z")
     assert (e1["agent_version_no"], e3["agent_version_no"]) == (1, 2)
     again = await alice.get(f"/executions/{e1['id']}")
@@ -191,11 +193,15 @@ async def test_illegal_transition_rejected(db):
 
 
 async def test_disabled_model_and_agent(plat, worker, alice):
+    """已发布的版本锁定了模型：停用路由不影响它，停用模型才会挡住。"""
     a, c = await conv_of(plat, alice)
     await plat.admin.patch(f"/models/routes/{plat.routes['generic']}", {"status": "disabled"})
+    assert (await ask(alice, c, "路由停用了"))["status"] == "COMPLETED"
+    d = next(x for x in (await plat.admin.get("/models/deployments"))["items"] if x["name"] == "generic")
+    await plat.admin.patch(f"/models/deployments/{d['id']}", {"status": "disabled"})
     r = await alice.post(f"/conversations/{c}/messages", {"content": "x"}, expect=400)
     assert r["code"] == "MODEL_DISABLED"
-    await plat.admin.patch(f"/models/routes/{plat.routes['generic']}", {"status": "enabled"})
+    await plat.admin.patch(f"/models/deployments/{d['id']}", {"status": "enabled"})
     await plat.admin.post(f"/agents/{a['id']}/disable")
     await alice.post(f"/conversations/{c}/messages", {"content": "x"}, expect=404)
     await plat.admin.post(f"/agents/{a['id']}/enable")

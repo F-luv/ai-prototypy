@@ -20,7 +20,7 @@ async function publish() {
   if (!a) return
   busy.value = true
   try {
-    const v = await agentApi.publish(a.id, note.value)
+    const v = await agentApi.publish(a.id, note.value, a.revision)
     agent.value = null
     emit('published')
     if (a.status === 'draft') {

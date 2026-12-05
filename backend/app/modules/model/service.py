@@ -15,12 +15,14 @@ from app.adapters.model_errors import SAFE_TEXTS, TEXTS
 from app.core.config import get_settings
 from app.core.crypto import get_cipher, mask_secret
 from app.core.egress import check_model_url
-from app.core.errors import BadRequest, Conflict, NotFound, TooManyRequests
+from app.core.errors import BadRequest, Conflict, Forbidden, NotFound, TooManyRequests
 from app.db.query import like, paginate
 from app.db.redis import get_redis
 from app.modules.agent import public as agents
 from app.modules.audit import service as audit
 from app.modules.execution import public as executions
+from app.modules.model import confirm
+from app.modules.model import fingerprint as fp
 from app.modules.model.models import ModelCredential, ModelDeployment, ModelGrant, ModelProvider, ModelRoute
 from app.modules.model.protocols import KEY_REQUIRED, check_params, pick_protocol, runtime_for
 from app.modules.model.schemas import (
@@ -151,8 +153,17 @@ async def create_provider(db: AsyncSession, ctx: AccessContext, data: ProviderIn
 async def update_provider(
     db: AsyncSession, ctx: AccessContext, provider_id: uuid.UUID, data: ProviderUpdate
 ) -> ProviderOut:
+    # 先锁这个供应商下的所有模型，再锁供应商：和发布“模型 → 供应商”的加锁方向一致，不会互相等
+    deployments = list(
+        await db.scalars(
+            select(ModelDeployment)
+            .where(ModelDeployment.provider_id == provider_id)
+            .order_by(ModelDeployment.id)
+            .with_for_update()
+        )
+    )
     p = await _lock_provider(db, provider_id)
-    changes = data.model_dump(exclude_unset=True, exclude={"api_key"})
+    changes = data.model_dump(exclude_unset=True, exclude={"api_key", "confirm_token"})
     moved = {}
     if changes.get("base_url"):
         changes["base_url"] = check_model_url(changes["base_url"])
@@ -161,10 +172,17 @@ async def update_provider(
             if not data.api_key and await _credential(db, p.id):
                 raise BadRequest("修改接口地址时必须重新填写 API Key")
             moved = {"old_url": p.base_url, "new_url": changes["base_url"]}
+    after = _with(p, changes)
+    await _confirm_change(
+        db, ctx, "provider.update", p.id, changes,
+        {"provider": p.revision, "deployments": {str(d.id): d.revision for d in deployments}},
+        {d.id: (fp.of(p, d), fp.of(after, d)) for d in deployments}, data.confirm_token,
+    )  # fmt: skip
     _apply(p, changes, ctx)
+    p.revision += 1
     if data.api_key:
         await _set_credential(db, ctx, p.id, data.api_key)
-    fields = sorted(data.model_fields_set - {"api_key"})
+    fields = sorted(data.model_fields_set - {"api_key", "confirm_token"})
     audit.record(db, ctx, "model_provider.update", "model_provider", p.id, fields=fields, **moved)
     await db.commit()
     return (await _provider_out(db, [p]))[0]
@@ -176,6 +194,7 @@ async def clear_credential(db: AsyncSession, ctx: AccessContext, provider_id: uu
     if not cred:
         raise NotFound("还没有配置 API Key")
     await db.delete(cred)
+    p.revision += 1
     audit.record(db, ctx, "model_credential.clear", "model_provider", p.id)
     await db.commit()
     return (await _provider_out(db, [p]))[0]
@@ -188,6 +207,92 @@ async def delete_provider(db: AsyncSession, ctx: AccessContext, provider_id: uui
     await db.delete(p)
     audit.record(db, ctx, "model_provider.delete", "model_provider", provider_id, name=p.name)
     await db.commit()
+
+
+# ---- 改模型配置前的影响确认 ----
+
+
+def _with(obj: Any, changes: dict[str, Any]) -> Any:
+    """改完以后的样子，用来算新指纹。不改原对象。"""
+    names = ("id", "provider_type", "api_protocol", "base_url", "model_name", "model_type",
+             "max_output_tokens", "temperature")  # fmt: skip
+    view = {k: getattr(obj, k) for k in names if hasattr(obj, k)}
+    view |= {k: v for k, v in changes.items() if k in view and (v is not None or k in _NULLABLE)}
+    return type("After", (), view)
+
+
+def _visible(ctx: AccessContext, items: list) -> dict[str, Any]:
+    """影响清单：只列出调用者能管理的 Agent，其他的只说“还有看不到的”，不给名字和数量。"""
+    seen = [i for i in items if agents.manages(ctx, i.agent.team_id)]
+    rows = [{"agent_id": str(i.agent.id), "code": i.agent.code, "name": i.agent.name,
+             "version_no": i.version_no, "kind": i.kind} for i in seen]  # fmt: skip
+    return {
+        "immediate": [r for r, i in zip(rows, seen, strict=True) if i.category == "immediate"],
+        "potential": [r for r, i in zip(rows, seen, strict=True) if i.category == "potential"],
+        "others": len(seen) < len(items),
+    }
+
+
+async def _impact(db: AsyncSession, pins: dict[uuid.UUID, str]) -> list:
+    return await agents.impacted(db, pins, await executions.active_version_ids(db))
+
+
+async def _confirm_change(
+    db: AsyncSession,
+    ctx: AccessContext,
+    op: str,
+    target: uuid.UUID,
+    changes: dict[str, Any],
+    state: dict[str, Any],
+    fingerprints: dict[uuid.UUID, tuple[str, str]],
+    token: str | None,
+) -> None:
+    """会改变行为指纹、并且有版本锁定了旧配置时，要先确认影响。调用前目标行已加锁。
+
+    影响范围算完整的：启用 Agent 的线上版本、排队和运行中任务的版本算“马上受影响”；
+    停用、归档 Agent 的线上版本算“以后可能受影响”。凭证绑定的是完整范围，不是调用者看到的那部分。
+    只有平台管理员能确认会影响自己管不了的 Agent 的修改。"""
+    pins = {d: before for d, (before, after) in fingerprints.items() if before != after}
+    if not pins:
+        return
+    items = await _impact(db, pins)
+    if not items:
+        return
+    if not ctx.is_admin and any(not agents.manages(ctx, i.agent.team_id) for i in items):
+        raise Forbidden("这次修改会影响你不能管理的 Agent，只有平台管理员能确认", code="MODEL_CHANGE_NEEDS_ADMIN")
+    claims = {
+        "op": op,
+        "actor": str(ctx.user_id),
+        "target": str(target),
+        "change": confirm.digest(changes),
+        "state": state,
+        "impact": confirm.digest(sorted((str(i.version_id), i.category) for i in items)),
+    }
+    if token:
+        confirm.verify(token, claims)
+        audit.record(db, ctx, "model.change_confirmed", op.split(".")[0], target, versions=len(items))
+        return
+    raise Conflict(
+        "这次修改后，锁定了旧配置的已发布版本会拒绝新的执行，直到重新发布与新配置一致的版本。请确认影响范围后再提交",
+        code="MODEL_CHANGE_NEEDS_CONFIRM",
+        details={"token": confirm.issue(claims), "expires_in": confirm.TTL_SECONDS, **_visible(ctx, items)},
+    )
+
+
+async def _impact_out(db: AsyncSession, ctx: AccessContext, pins: dict[uuid.UUID, str]) -> dict[str, Any]:
+    return _visible(ctx, await _impact(db, pins))
+
+
+async def deployment_impact(db: AsyncSession, ctx: AccessContext, deployment_id: uuid.UUID) -> dict[str, Any]:
+    """现在有哪些版本锁定了这个模型的当前配置。只读。"""
+    d, p, _ = await _load(db, deployment_id)
+    return await _impact_out(db, ctx, {d.id: fp.of(p, d)})
+
+
+async def provider_impact(db: AsyncSession, ctx: AccessContext, provider_id: uuid.UUID) -> dict[str, Any]:
+    p = await _get(db, ModelProvider, provider_id, "供应商")
+    rows = await db.scalars(select(ModelDeployment).where(ModelDeployment.provider_id == p.id))
+    return await _impact_out(db, ctx, {d.id: fp.of(p, d) for d in rows})
 
 
 # ---- 模型部署 ----
@@ -296,10 +401,15 @@ async def update_deployment(
     if not d:
         raise NotFound("模型不存在")
     p = await _get(db, ModelProvider, d.provider_id, "供应商")
-    changes = data.model_dump(exclude_unset=True, exclude={"team_ids"})
+    changes = data.model_dump(exclude_unset=True, exclude={"team_ids", "confirm_token"})
     if changes.get("model_name") not in (None, d.model_name) and await executions.uses_model(db, d.id):
         raise Conflict("这个模型已有执行记录，不能改模型名称。请新建模型，再让路由指向它")
+    await _confirm_change(
+        db, ctx, "deployment.update", d.id, changes, {"deployment": d.revision},
+        {d.id: (fp.of(p, d), fp.of(p, _with(d, changes)))}, data.confirm_token,
+    )  # fmt: skip
     _apply(d, changes, ctx)
+    d.revision += 1
     check_params(p.api_protocol, d.model_type, d.temperature)
     granted: dict[str, Any] = {}
     if data.scope or data.team_ids is not None:
@@ -307,7 +417,7 @@ async def update_deployment(
     if data.team_ids is not None:
         await _save_grants(db, ctx, d, data.team_ids)
         granted["teams"] = [str(i) for i in data.team_ids]
-    fields = sorted(data.model_fields_set)
+    fields = sorted(data.model_fields_set - {"confirm_token"})
     audit.record(db, ctx, "model.update", "model_deployment", d.id, fields=fields, **granted)
     await db.commit()
     return (await _deployment_out(db, [d]))[0]
@@ -315,6 +425,8 @@ async def update_deployment(
 
 async def delete_deployment(db: AsyncSession, ctx: AccessContext, deployment_id: uuid.UUID) -> None:
     d = await _get(db, ModelDeployment, deployment_id, "模型")
+    if await agents.pinned_to(db, deployment_id):
+        raise Conflict("有 Agent 版本锁定了这个模型，只能停用")
     if await db.scalar(select(ModelRoute.id).where(ModelRoute.deployment_id == deployment_id).limit(1)):
         raise Conflict("有路由在使用这个模型")
     if await executions.uses_model(db, deployment_id):
@@ -454,11 +566,12 @@ async def update_route(db: AsyncSession, ctx: AccessContext, route_id: uuid.UUID
         )
         if not new:
             raise NotFound("模型不存在")
-        # 换成另一种 Runtime 的模型，会让已经绑定的 Agent 全部跑不起来
-        if await agents.uses_route(db, route_id) and (
+        # 已发布的版本锁定了模型，不跟着路由走；换路由只影响草稿、新发布和调试。
+        # 换成另一种 Runtime 的模型，会让绑着这条路由的草稿跑不起来
+        if await agents.drafts_use_route(db, route_id) and (
             await _runtime_of(db, data.deployment_id) != await _runtime_of(db, r.deployment_id)
         ):
-            raise Conflict("有 Agent 在使用这条路由，只能换成同一种 Runtime 的模型")
+            raise Conflict("有 Agent 草稿在使用这条路由，只能换成同一种 Runtime 的模型")
         await _require_route_teams(db, ctx, route_id, new.id)
     if data.is_default:
         await _clear_default(db)
@@ -501,7 +614,7 @@ async def missing_grants(db: AsyncSession, deployment_id: uuid.UUID, team_ids: s
 async def _require_route_teams(
     db: AsyncSession, ctx: AccessContext, route_id: uuid.UUID, deployment_id: uuid.UUID
 ) -> None:
-    """换路由前：草稿绑着它、或线上版本还跟着它的 Agent，归属团队和共享团队都要有新模型的授权。
+    """换路由前：草稿绑着它的 Agent，归属团队和共享团队都要有新模型的授权（已发布的版本锁定了模型，不受影响）。
     不会自动补授权。管理员也一样，因为真正用模型的是这些团队。"""
     missing = await missing_grants(db, deployment_id, await agents.teams_using_route(db, route_id))
     if not missing:
@@ -516,14 +629,92 @@ async def _require_route_teams(
 
 
 async def lock_route(db: AsyncSession, route_id: uuid.UUID) -> None:
-    """保存、发布 Agent 前锁住路由和它指向的模型（共享锁）。换路由、改授权要等这里做完，反过来也一样。"""
+    """保存、发布 Agent 前，按“路由 → 模型 → 供应商”的顺序加共享锁。
+    换路由、改模型、改供应商要等这里做完，反过来也一样，所以锁定的指纹和影响范围的计算不会交错。"""
     deployment_id = await db.scalar(
         select(ModelRoute.deployment_id).where(ModelRoute.id == route_id).with_for_update(read=True)
     )
     if deployment_id:
-        await db.execute(
-            select(ModelDeployment.id).where(ModelDeployment.id == deployment_id).with_for_update(read=True)
-        )
+        await lock_deployment(db, deployment_id)
+
+
+async def lock_deployment(db: AsyncSession, deployment_id: uuid.UUID) -> None:
+    provider_id = await db.scalar(
+        select(ModelDeployment.provider_id).where(ModelDeployment.id == deployment_id).with_for_update(read=True)
+    )
+    if provider_id:
+        await db.execute(select(ModelProvider.id).where(ModelProvider.id == provider_id).with_for_update(read=True))
+
+
+@dataclass(frozen=True)
+class Pin:
+    """发布或调试时锁定的模型。config 不含密钥，只用于展示和追溯。"""
+
+    deployment_id: uuid.UUID
+    route_id: uuid.UUID
+    fingerprint: str
+    fp_version: int
+    config: dict[str, Any]
+    runtime_type: str
+
+
+async def pin_route(db: AsyncSession, route_id: uuid.UUID) -> Pin:
+    """路由现在指向哪个模型、行为指纹是多少。调用前应已 lock_route。"""
+    r, d, p = await load_route(db, route_id)
+    config = fp.behavior_config(p, d) | {
+        "route_code": r.code, "deployment_name": d.name, "provider_name": p.name,
+        "timeout_seconds": d.timeout_seconds,
+    }  # fmt: skip
+    return Pin(d.id, r.id, fp.of(p, d), fp.FP_VERSION, config, runtime_for(p.provider_type, p.api_protocol))
+
+
+def missing_capability(declared: Any, verified: dict[str, bool], required: set[str]) -> tuple[str, str] | None:
+    """版本需要的能力，模型现在有没有。没声明不行；最近一次测试说不支持，声明了也不行。"""
+    for cap in sorted(required):
+        if cap not in declared:
+            return "CAPABILITY_MISSING", f"模型没有声明支持“{cap}”，这个版本需要它"
+        if verified.get(cap) is False:
+            return "CAPABILITY_FAILED", f"最近一次测试连接显示模型不支持“{cap}”，这个版本需要它"
+    return None
+
+
+def _verified(d: ModelDeployment, p: ModelProvider, ciphertext: str | None) -> dict[str, bool]:
+    return {} if _test_state(d, _fingerprint(p, d, ciphertext)) == "stale" else dict(d.verified_capabilities)
+
+
+async def _pinned(
+    db: AsyncSession, deployment_id: uuid.UUID | None, pinned_fp: str | None, team_id: uuid.UUID, required: set[str]
+) -> tuple[ModelDeployment, ModelProvider, str | None]:
+    """按版本锁定的模型做运行前检查。地址、密钥、配置在同一条查询里读出，核对和实际使用的是同一份。"""
+    if deployment_id is None or pinned_fp is None:
+        raise BadRequest("这个版本查不到锁定的模型，不能执行，请重新发布", code="MODEL_UNRESOLVABLE")
+    d, p, ciphertext = await _load(db, deployment_id)
+    if d.status != "enabled" or p.status != "enabled":
+        raise BadRequest("模型已停用", code="MODEL_DISABLED")
+    await require_granted(db, deployment_id, team_id)
+    if fp.of(p, d) != pinned_fp:
+        raise BadRequest("模型配置在发布后改过，这个版本不能再运行，请重新发布这个 Agent", code="MODEL_CHANGED")
+    if problem := missing_capability(d.capabilities, _verified(d, p, ciphertext), required):
+        raise BadRequest(problem[1], code=problem[0])
+    return d, p, ciphertext
+
+
+async def check_pinned(
+    db: AsyncSession, deployment_id: uuid.UUID | None, pinned_fp: str | None, team_id: uuid.UUID, required: set[str]
+) -> str:
+    """发消息时用：检查锁定的模型现在能不能用，返回它的 Runtime。不解密密钥。"""
+    d, p, ciphertext = await _pinned(db, deployment_id, pinned_fp, team_id, required)
+    if not ciphertext and p.provider_type in KEY_REQUIRED:
+        raise BadRequest("还没有配置 API Key", code="MODEL_NO_CREDENTIAL")
+    return runtime_for(p.provider_type, p.api_protocol)
+
+
+async def resolve_pinned(
+    db: AsyncSession, deployment_id: uuid.UUID | None, pinned_fp: str | None, team_id: uuid.UUID, required: set[str]
+) -> ResolvedModel:
+    """Worker 开跑前用：检查通过后，用同一份读出的配置生成 Runtime 要用的模型。"""
+    d, p, ciphertext = await _pinned(db, deployment_id, pinned_fp, team_id, required)
+    return _resolve(d, p, ciphertext)
 
 
 @dataclass(frozen=True)
@@ -537,11 +728,10 @@ class RouteHealth:
     verified: dict[str, bool]  # 最近一次测试的结果；配置改过就当没测过
     test_state: str  # untested / stale / passed / failed
     key: str  # not_needed / missing / ok / broken
+    fingerprint: str = ""  # 现在的行为指纹
 
 
-async def route_health(db: AsyncSession, route_id: uuid.UUID) -> RouteHealth:
-    r = await _get(db, ModelRoute, route_id, "模型路由")
-    d, p, ciphertext = await _load(db, r.deployment_id)
+def _health(d: ModelDeployment, p: ModelProvider, ciphertext: str | None, enabled: bool) -> RouteHealth:
     state = _test_state(d, _fingerprint(p, d, ciphertext))
     if ciphertext:
         key = "ok" if get_cipher().verifies(ciphertext) else "broken"
@@ -549,17 +739,27 @@ async def route_health(db: AsyncSession, route_id: uuid.UUID) -> RouteHealth:
         key = "missing" if p.provider_type in KEY_REQUIRED else "not_needed"
     return RouteHealth(
         d.id,
-        all(x.status == "enabled" for x in (r, d, p)),
+        enabled and d.status == "enabled" and p.status == "enabled",
         runtime_for(p.provider_type, p.api_protocol),
         frozenset(d.capabilities),
         {} if state == "stale" else dict(d.verified_capabilities),
         state,
         key,
+        fp.of(p, d),
     )
 
 
-async def route_enabled(db: AsyncSession, route_id: uuid.UUID) -> bool:
-    return await db.scalar(select(ModelRoute.status).where(ModelRoute.id == route_id)) == "enabled"
+async def route_health(db: AsyncSession, route_id: uuid.UUID) -> RouteHealth:
+    """草稿用：路由、模型、供应商都要启用。"""
+    r = await _get(db, ModelRoute, route_id, "模型路由")
+    d, p, ciphertext = await _load(db, r.deployment_id)
+    return _health(d, p, ciphertext, r.status == "enabled")
+
+
+async def pinned_health(db: AsyncSession, deployment_id: uuid.UUID) -> RouteHealth:
+    """已发布版本用：看锁定的模型本身，不看路由（路由只管草稿、新发布和调试）。"""
+    d, p, ciphertext = await _load(db, deployment_id)
+    return _health(d, p, ciphertext, True)
 
 
 async def require_granted(db: AsyncSession, deployment_id: uuid.UUID, team_id: uuid.UUID) -> None:

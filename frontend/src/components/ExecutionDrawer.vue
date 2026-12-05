@@ -26,6 +26,10 @@ async function load() {
   }
 }
 watch(id, () => { e.value = null; void load() })
+/** 没有模型配置记录时说清楚原因，不编造。开跑前核对通过才记录，所以没开跑或开跑前被拦下的都没有 */
+const noTrace = (x: Execution) => (isActive(x.status)
+  ? '还没开跑：开跑前核对完模型配置才记录'
+  : '没有记录：2.3.2 之前的执行不记这一项；开跑前就被拦下的执行没有调用模型，也不记')
 async function cancel() {
   if (!e.value) return
   try {
@@ -55,6 +59,15 @@ function describe(x: ExecEvent): string {
         <el-descriptions-item label="结束">{{ formatTime(e.end_time) }}</el-descriptions-item>
         <el-descriptions-item label="Token">输入 {{ e.input_tokens }}，输出 {{ e.output_tokens }}</el-descriptions-item>
         <el-descriptions-item label="底层停止确认">{{ formatTime(e.terminated_at) }}</el-descriptions-item>
+        <el-descriptions-item label="实际配置" :span="2">
+          <template v-if="e.model_trace">
+            {{ e.model_trace.model_name }} · {{ e.model_trace.api_protocol }} · 超时 {{ e.model_trace.timeout_seconds }} 秒
+            · 配置指纹 <span class="mono">{{ String(e.model_trace.fingerprint).slice(0, 12) }}</span>
+            <div v-if="e.model_trace.base_url" class="muted mono">{{ e.model_trace.base_url }}</div>
+            <div class="muted">开跑前核对过、交给运行时的配置。有没有真的调用模型，看下面的“模型调用”</div>
+          </template>
+          <span v-else class="muted">{{ noTrace(e) }}</span>
+        </el-descriptions-item>
         <el-descriptions-item label="执行 ID" :span="2"><span class="mono">{{ e.id }}</span></el-descriptions-item>
       </el-descriptions>
       <el-alert v-if="e.error_message" :title="`${e.error_code}：${e.error_message}`" type="error" :closable="false" show-icon />

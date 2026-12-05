@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.context import trace_id_var
 from app.core.errors import BadRequest, Concealed, Conflict
 from app.db.query import like, paginate
-from app.modules.agent import access, checks
+from app.modules.agent import access, checks, versions
 from app.modules.agent import service as agents
 from app.modules.agent.models import AgentDefinition, AgentVersion
 from app.modules.audit import service as audit
@@ -144,15 +144,21 @@ async def _lock_idle(db: AsyncSession, c: Conversation) -> None:
 
 async def _start(db: AsyncSession, ctx: AccessContext, c: Conversation, message: Message) -> Execution:
     version = await _version_for(db, ctx, c)
-    model = await models.resolve_route(db, version.model_route_id, c.team_id)
-    agents.check_runtime(version.runtime_type, model)
+    # 按版本锁定的模型检查，不看路由：模型和供应商启用、团队有授权、有密钥、配置没变、具备需要的能力
+    pin = await versions.pin_of(db, version.id)
+    runtime = await models.check_pinned(
+        db, pin.deployment_id if pin else None, pin.fingerprint if pin else None, c.team_id,
+        versions.required_capabilities(version.tools, version.permission_policy),
+    )  # fmt: skip
+    if runtime != version.runtime_type:
+        raise BadRequest("运行时与模型不匹配，请重新发布这个 Agent")
     e = Execution(
         conversation_id=c.id,
         user_message_id=message.id,
         agent_id=c.agent_id,
         agent_version_id=version.id,
         runtime_type=version.runtime_type,
-        model_id=model.deployment_id,
+        model_id=pin.deployment_id,
         user_id=ctx.user_id,
         team_id=c.team_id,
         trace_id=trace_id_var.get(),

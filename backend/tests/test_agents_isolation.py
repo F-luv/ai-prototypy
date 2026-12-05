@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from platform_kit import KEY, ask, send, start
+from platform_kit import KEY, ask, revision, send, start
 
 
 @pytest.fixture
@@ -21,7 +21,8 @@ async def test_unauthorized_agent_is_invisible(plat, people):
         await bob.post("/conversations", {"agent_id": a["id"], "team_id": team}, expect=404)
     await bob.get(f"/agents/{a['id']}", expect=403)
     # 授权乙队之后才能用
-    await plat.admin.put(f"/agents/{a['id']}", a["_body"] | {"grant_team_ids": [plat.team_b]})
+    body = a["_body"] | {"grant_team_ids": [plat.team_b], "expected_revision": await revision(a["id"])}
+    await plat.admin.put(f"/agents/{a['id']}", body)
     await start(bob, a["id"], plat.team_b)
 
 
@@ -91,9 +92,9 @@ async def test_developer_limited_to_own_team(plat, as_user):
     assert (await dev.get("/agents"))["total"] == 0
     for method, path, body in (
         ("GET", "", None),
-        ("PUT", "", a["_body"]),
+        ("PUT", "", a["_body"] | {"expected_revision": 0}),
         ("DELETE", "", None),
-        ("POST", "/publish", {}),
+        ("POST", "/publish", {"expected_revision": 0}),
         ("POST", "/disable", None),
         ("GET", "/versions", None),
     ):

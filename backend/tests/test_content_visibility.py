@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 from conftest import PASSWORD, login
-from platform_kit import ask, start, stream
+from platform_kit import ask, revision, start, stream
 from sqlalchemy import text
 
 from app.db.session import get_sessionmaker
@@ -155,7 +155,11 @@ async def test_owner_needs_agent_grant(scene, as_user):
     """乙队的授权被收回：乙队成员看不到内容；重新授权后恢复。"""
     plat, _, _, agent, *_ = scene
     bob = await as_user("bob", "member", plat.team_b, admin=plat.admin)
-    put = lambda teams: plat.admin.put(f"/agents/{agent['id']}", agent["_body"] | {"grant_team_ids": teams})  # noqa: E731
+
+    async def put(teams):
+        body = agent["_body"] | {"grant_team_ids": teams, "expected_revision": await revision(agent["id"])}
+        await plat.admin.put(f"/agents/{agent['id']}", body)
+
     await put([plat.team_b])
     conv = await start(bob, agent["id"], plat.team_b)
     eid = (await ask(bob, conv, "你好乙队"))["id"]

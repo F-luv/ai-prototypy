@@ -3,12 +3,19 @@
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import bindparam, delete, exists, or_, select, text
+from sqlalchemy import and_, bindparam, delete, exists, or_, select, text
 from sqlalchemy.dialects.postgresql import ARRAY, TEXT
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import Conflict
-from app.modules.agent.models import AgentDefinition, AgentGrant, AgentModelBinding, AgentToolBinding, AgentVersion
+from app.modules.agent.models import (
+    AgentDefinition,
+    AgentGrant,
+    AgentModelBinding,
+    AgentToolBinding,
+    AgentVersion,
+    AgentVersionModel,
+)
 from app.modules.permission.context import AccessContext
 from app.modules.skill.models import AgentSkillBinding
 
@@ -25,14 +32,16 @@ async def uses_route(db: AsyncSession, route_id: uuid.UUID) -> bool:
     return bool(await db.scalar(select(or_(bound, released))))
 
 
+async def drafts_use_route(db: AsyncSession, route_id: uuid.UUID) -> bool:
+    return bool(await db.scalar(select(exists().where(AgentModelBinding.model_route_id == route_id))))
+
+
 async def teams_using_route(db: AsyncSession, route_id: uuid.UUID) -> set[uuid.UUID]:
-    """换路由会影响哪些团队：草稿绑着它、或线上版本还跟着它走的 Agent（已删除的除外），
-    它们的归属团队和共享团队。已归档、已停用的也算，因为以后还能恢复使用。"""
+    """换路由会影响哪些团队：草稿绑着它的 Agent（已删除的除外），它们的归属团队和共享团队。
+    已发布的版本锁定了模型，不跟着路由走，不算。已归档、已停用的草稿也算，因为以后还能发布。"""
     drafts = select(AgentModelBinding.agent_id).where(AgentModelBinding.model_route_id == route_id)
-    online = select(AgentVersion.id).where(AgentVersion.model_route_id == route_id)
     stmt = select(AgentDefinition.id, AgentDefinition.team_id).where(
-        AgentDefinition.status != "deleted",
-        or_(AgentDefinition.id.in_(drafts), AgentDefinition.current_version_id.in_(online)),
+        AgentDefinition.status != "deleted", AgentDefinition.id.in_(drafts)
     )
     rows = (await db.execute(stmt)).all()
     shared = select(AgentGrant.team_id).where(AgentGrant.agent_id.in_([r.id for r in rows]))
@@ -45,6 +54,48 @@ class AgentRef:
     code: str
     name: str
     team_id: uuid.UUID
+
+
+async def pinned_to(db: AsyncSession, deployment_id: uuid.UUID) -> bool:
+    return bool(await db.scalar(select(exists().where(AgentVersionModel.deployment_id == deployment_id))))
+
+
+@dataclass(frozen=True)
+class Impact:
+    version_id: uuid.UUID
+    agent: AgentRef
+    version_no: int
+    kind: str  # published / test
+    category: str  # immediate：马上受影响；potential：Agent 停用或归档，以后恢复时受影响
+
+
+async def impacted(db: AsyncSession, pins: dict[uuid.UUID, str], active: set[uuid.UUID]) -> list[Impact]:
+    """锁定了这些模型当前配置（指纹相同）的版本里，哪些还会被执行。
+
+    普通会话发消息、重新执行都用 Agent 的线上版本，所以线上版本就代表了这些历史会话；
+    调试每次发消息都重新生成调试版本，旧的调试版本只在还有排队或运行中的任务时才会被执行。
+    """
+    match = or_(*[and_(AgentVersionModel.deployment_id == d, AgentVersionModel.fingerprint == f)
+                  for d, f in pins.items()])  # fmt: skip
+    stmt = (
+        select(AgentVersion, AgentDefinition)
+        .join(AgentVersionModel, AgentVersionModel.version_id == AgentVersion.id)
+        .join(AgentDefinition, AgentDefinition.id == AgentVersion.agent_id)
+        .where(
+            AgentVersionModel.state == "pinned",
+            match,
+            or_(
+                and_(AgentDefinition.current_version_id == AgentVersion.id, AgentDefinition.status != "deleted"),
+                AgentVersion.id.in_(active),
+            ),
+        )
+    )
+    out = []
+    for v, a in (await db.execute(stmt)).all():
+        live = v.id in active or (a.current_version_id == v.id and a.status == "enabled")
+        ref = AgentRef(a.id, a.code, a.name, a.team_id)
+        out.append(Impact(v.id, ref, v.version_no, v.kind, "immediate" if live else "potential"))
+    return sorted(out, key=lambda i: (i.agent.name, i.version_no))
 
 
 # 线上版本里的工具和 Skill 存在 JSON 里，没有外键，要这样查

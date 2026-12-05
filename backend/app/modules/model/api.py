@@ -38,7 +38,14 @@ async def create_provider(data: ProviderIn, ctx: Ctx, db: Db):
 
 @router.patch("/providers/{provider_id}", response_model=ApiResponse[ProviderOut], dependencies=[Manage])
 async def update_provider(provider_id: uuid.UUID, data: ProviderUpdate, ctx: Ctx, db: Db):
+    """改接口地址会影响锁定了旧配置的 Agent 版本时，先返回 409 和影响清单、确认凭证，确认后带上凭证再提交。"""
     return ok(await service.update_provider(db, ctx, provider_id, data))
+
+
+@router.get("/providers/{provider_id}/impact", response_model=ApiResponse[dict], dependencies=[Manage])
+async def provider_impact(provider_id: uuid.UUID, ctx: Ctx, db: Db):
+    """现在有哪些 Agent 版本锁定了这个供应商下模型的当前配置。只读。"""
+    return ok(await service.provider_impact(db, ctx, provider_id))
 
 
 @router.delete("/providers/{provider_id}", response_model=ApiResponse[None], dependencies=[Manage])
@@ -73,7 +80,14 @@ async def create_deployment(data: DeploymentIn, ctx: Ctx, db: Db):
 
 @router.patch("/deployments/{deployment_id}", response_model=ApiResponse[DeploymentOut], dependencies=[Manage])
 async def update_deployment(deployment_id: uuid.UUID, data: DeploymentUpdate, ctx: Ctx, db: Db):
+    """改模型名、类型、温度、最大输出长度会影响锁定了旧配置的 Agent 版本时，先返回 409 要求确认。"""
     return ok(await service.update_deployment(db, ctx, deployment_id, data))
+
+
+@router.get("/deployments/{deployment_id}/impact", response_model=ApiResponse[dict], dependencies=[Manage])
+async def deployment_impact(deployment_id: uuid.UUID, ctx: Ctx, db: Db):
+    """现在有哪些 Agent 版本锁定了这个模型的当前配置。只读。"""
+    return ok(await service.deployment_impact(db, ctx, deployment_id))
 
 
 @router.delete("/deployments/{deployment_id}", response_model=ApiResponse[None], dependencies=[Manage])
