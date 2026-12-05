@@ -201,9 +201,10 @@ try {
   })
 
   await step(3, '停用路由后草稿调试和新发布被拒绝', async () => {
+    // 2.3.3 起调试在 Agent 工作台右侧
     await gotoAgents()
     await genRow().getByRole('button', { name: '测试' }).click()
-    const drawer = p.locator('.el-drawer', { hasText: '测试草稿：通用助手' })
+    const drawer = p.locator('.right')
     const box = drawer.locator('footer textarea')
     await box.fill('调试一下')
     await box.press('Enter')
@@ -213,7 +214,6 @@ try {
     assert(/停用/.test(debugText), `调试应提示停用，实际：${debugText}`)
     await shot(p, '03-debug-refused')
     await p.keyboard.press('Escape')
-    await drawer.waitFor({ state: 'hidden' }).catch(() => {})
     const d = await publishUi()
     const err = d.locator('.el-alert--error').first()
     await err.waitFor()
@@ -230,10 +230,10 @@ try {
     await editRoute((d) => d.locator('.el-switch').click()) // 重新启用路由（仍指向备用），后面发布要用
     await gotoAgents()
     await genRow().getByRole('button', { name: '编辑' }).click()
-    const d = p.locator('.el-drawer', { hasText: '编辑 通用助手' })
-    await field(d, 'System Prompt').fill('草稿里的新提示词')
-    await d.getByRole('button', { name: '保存草稿' }).click()
-    await d.waitFor({ state: 'hidden' })
+    await p.locator('.left textarea').first().fill('草稿里的新提示词')
+    await p.getByRole('button', { name: '保存草稿' }).click()
+    await p.getByText('已保存草稿').first().waitFor()
+    await gotoAgents()
     await genRow().getByText('有未发布的修改').waitFor()
     const e = await expectRun('草稿改了以后', 1, 'DeepSeek 主力')
     const v1 = (await admin.call('GET', `/agents/${gen.id}/versions`)).find((v) => v.version_no === 1)
@@ -245,26 +245,23 @@ try {
     const p2 = await admin.ctx.newPage()
     await gotoAgents()
     await p2.goto(`${BASE}/agents`)
+    // 2.3.3 起编辑在 Agent 工作台里；冲突提示在页面顶部，输入保留
     await genRow().getByRole('button', { name: '编辑' }).click()
     await p2.locator('tr', { hasText: '通用助手' }).getByRole('button', { name: '编辑' }).click()
-    const d1 = p.locator('.el-drawer', { hasText: '编辑 通用助手' })
-    const d2 = p2.locator('.el-drawer', { hasText: '编辑 通用助手' })
-    await field(d1, 'System Prompt').fill('A 页面的修改')
-    await field(d2, 'System Prompt').fill('B 页面的修改')
-    await d1.getByRole('button', { name: '保存草稿' }).click()
-    await d1.waitFor({ state: 'hidden' })
-    await d2.getByRole('button', { name: '保存草稿' }).click()
-    const box = p2.locator('.el-message-box', { hasText: '没有完成' })
-    await box.waitFor()
-    const text = (await box.innerText()).replace(/\s+/g, ' ')
-    assert(text.includes('草稿已经被别人改过或发布过'), `B 页面应提示冲突，实际：${text}`)
+    await p.locator('.left textarea').first().fill('A 页面的修改')
+    await p2.locator('.left textarea').first().fill('B 页面的修改')
+    await p.getByRole('button', { name: '保存草稿' }).click()
+    await p.getByText('已保存草稿').first().waitFor()
+    await p2.getByRole('button', { name: '保存草稿' }).click()
+    const alert = p2.locator('.el-alert', { hasText: '草稿已经被别人改过' })
+    await alert.waitFor()
+    const text = (await alert.innerText()).replace(/\s+/g, ' ')
     await shot(p2, '07-conflict')
-    await box.getByRole('button', { name: /确定|OK/ }).click()
-    assert(await d2.isVisible(), 'B 页面的编辑框应保留，用户的输入不丢')
+    assert(await p2.locator('.left textarea').first().inputValue() === 'B 页面的修改', 'B 页面的输入应保留')
     const now = await admin.call('GET', `/agents/${gen.id}`)
     assert(now.system_prompt === 'A 页面的修改', `草稿应是 A 的内容，实际：${now.system_prompt}`)
     await p2.close()
-    return `B 页面提示“${text.replace('没有完成', '').replace(/确定|OK/, '').trim()}”，草稿保留 A 的内容`
+    return `B 页面提示“${text.slice(0, 60)}”，输入保留，草稿是 A 的内容`
   })
 
   await step(5, '新版本发布及历史版本不可变', async () => {
@@ -454,6 +451,11 @@ try {
     const d = await openDeployment('DeepSeek 备用改名')
     await d.locator('.el-form-item', { hasText: '团队' }).last().locator('.el-tag__close').first().click()
     await d.getByRole('button', { name: '保存' }).click()
+    // 2.3.3 起：收回授权前先提示会影响哪些 Agent（只是提示，一键继续）
+    const hint = p.locator('.el-message-box', { hasText: '收回授权会影响正在用这个模型的 Agent' })
+    await hint.waitFor()
+    const hinted = (await hint.innerText()).includes('通用助手')
+    await hint.getByRole('button', { name: '仍然收回' }).click()
     const box = p.locator('.el-message-box', { hasText: '这次修改会影响已发布的 Agent' })
     let impact = '无'
     if (await box.waitFor({ timeout: 3000 }).then(() => true, () => false)) {
@@ -464,7 +466,8 @@ try {
     const revoked = await expectRefused('撤销授权后')
     await patchDeployment(spare.id, { scope: 'team', team_ids: [gen.team_id] })
     await expectRun('恢复授权后', 4, 'DeepSeek 备用改名')
-    return `停用后拒绝（${off}），启用后恢复；撤销授权（影响确认：${impact}）后拒绝（${revoked}），恢复授权后能用`
+    assert(hinted, '收回授权前的提示应列出通用助手')
+    return `停用后拒绝（${off}），启用后恢复；撤销授权（先提示影响通用助手，一键仍然收回；影响确认：${impact}）后拒绝（${revoked}），恢复授权后能用`
   })
 
   await step(16, '执行配置追溯及敏感信息过滤', async () => {

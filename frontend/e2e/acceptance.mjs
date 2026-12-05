@@ -121,22 +121,26 @@ try {
   await d.getByRole('button', { name: '保存' }).click()
   await p.getByText('已保存，立即生效').waitFor()
 
-  await p.goto(`${BASE}/agents`)
-  for (const [rt, name, code] of [['Claude Runtime', '计算助手', 'calc-claude'], ['Generic Runtime', '通用助手', 'calc-generic']]) {
+  // 2.3.3 起：新建只填最少几项（含模型），然后在 Agent 工作台里写提示词、选工具、保存
+  for (const [rt, name, code] of [['Claude Runtime', '计算助手', 'calc-claude'], ['Generic Runtime（其他模型）', '通用助手', 'calc-generic']]) {
+    await p.goto(`${BASE}/agents`)
     await p.getByRole('button', { name: '新建 Agent' }).click()
     d = p.getByRole('dialog', { name: '新建 Agent' })
     await field(d, '名称').fill(name)
     await field(d, '编码').fill(code)
     await choose(p, d, '归属团队', '勘察一队')
-    await choose(p, d, '运行时', rt)
-    await field(d, 'System Prompt').fill('你是一个会用工具的计算助手。')
-    await d.locator('.el-form-item', { hasText: '只列出已启用' }).locator('.el-select').click()
-    await p.locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: 'add' }).click()
-    await d.getByText('System Prompt').click()
+    await d.getByText(rt, { exact: true }).click()
+    // 等换完运行时、新的模型列表回来，选中的是这个运行时的模型
+    await d.locator('.el-form-item', { hasText: '模型' }).locator('.el-select__selected-item:not(.is-hidden)').filter({ hasText: rt === 'Claude Runtime' ? 'Claude 主力' : 'DeepSeek 主力' }).waitFor()
+    await d.getByRole('button', { name: '创建并进入工作台' }).click()
+    await p.waitForURL(/\/agents\/[0-9a-f-]{36}/)
+    await p.locator('.left textarea').first().fill('你是一个会用工具的计算助手。')
+    await p.locator('.left .el-checkbox', { hasText: '/ add' }).click()
     if (code === 'calc-claude') await shot(p, '03-agent-form')
-    await d.getByRole('button', { name: '保存草稿' }).click()
-    await d.waitFor({ state: 'hidden' })
+    await p.getByRole('button', { name: '保存草稿' }).click()
+    await p.getByText('已保存草稿').first().waitFor()
   }
+  await p.goto(`${BASE}/agents`)
   ok(5, '创建 Agent')
   ok(6, '绑定模型和 MCP 工具')
   for (const name of ['计算助手', '通用助手']) {

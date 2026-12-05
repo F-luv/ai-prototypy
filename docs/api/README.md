@@ -70,6 +70,7 @@
 | POST | `/api/v1/models/deployments` |
 | PATCH | `/api/v1/models/deployments/{deployment_id}` |
 | DELETE | `/api/v1/models/deployments/{deployment_id}` |
+| GET | `/api/v1/models/deployments/{deployment_id}/users` |
 | GET | `/api/v1/models/deployments/{deployment_id}/impact` |
 | POST | `/api/v1/models/deployments/{deployment_id}/test` |
 | GET | `/api/v1/models/routes` |
@@ -82,12 +83,14 @@
 | 方法 | 路径 |
 |---|---|
 | GET | `/api/v1/agents/usable` |
+| GET | `/api/v1/agents/resource-options` |
 | GET | `/api/v1/agents` |
 | POST | `/api/v1/agents` |
 | GET | `/api/v1/agents/{agent_id}` |
 | PUT | `/api/v1/agents/{agent_id}` |
 | DELETE | `/api/v1/agents/{agent_id}` |
 | POST | `/api/v1/agents/{agent_id}/publish` |
+| POST | `/api/v1/agents/{agent_id}/copy` |
 | POST | `/api/v1/agents/{agent_id}/disable` |
 | POST | `/api/v1/agents/{agent_id}/enable` |
 | GET | `/api/v1/agents/{agent_id}/check` |
@@ -106,6 +109,7 @@
 | GET | `/api/v1/conversations` |
 | POST | `/api/v1/conversations` |
 | POST | `/api/v1/conversations/test` |
+| GET | `/api/v1/conversations/test/latest` |
 | PATCH | `/api/v1/conversations/{conversation_id}` |
 | DELETE | `/api/v1/conversations/{conversation_id}` |
 | GET | `/api/v1/conversations/{conversation_id}/messages` |

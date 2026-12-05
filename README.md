@@ -63,6 +63,7 @@ cd frontend && npm run type-check && npm run lint && npm test && npm run build
 npx playwright install chromium     # 第一次需要，在 frontend 里运行
 scripts/acceptance.sh               # 真实浏览器走完 16 条验收，用完自动清理
 scripts/acceptance.sh --governance  # 再加 2.3.2 版本治理专项 19 项，用独立的临时环境
+scripts/acceptance.sh --workbench   # 再加 2.3.3 Agent 工作台专项，并实际测量关键路径的点击次数
 ```
 
 部署脚本的测试，在项目目录运行：

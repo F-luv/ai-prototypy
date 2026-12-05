@@ -30,6 +30,15 @@ watch(id, () => { e.value = null; void load() })
 const noTrace = (x: Execution) => (isActive(x.status)
   ? '还没开跑：开跑前核对完模型配置才记录'
   : '没有记录：2.3.2 之前的执行不记这一项；开跑前就被拦下的执行没有调用模型，也不记')
+/** Agent 覆盖了哪些参数、实际发送的值。没覆盖的沿用模型中心的配置 */
+function params(x: Execution): string {
+  const t = x.model_trace as { agent_params?: Record<string, number>; effective_params?: Record<string, number | null> } | null
+  const own = Object.keys(t?.agent_params ?? {})
+  const sent = Object.entries(t?.effective_params ?? {}).filter(([, v]) => v != null)
+  if (!sent.length) return ''
+  const name = (k: string) => ({ temperature: 'Temperature', max_output_tokens: '最大输出' })[k] ?? k
+  return '实际发送：' + sent.map(([k, v]) => `${name(k)} ${v}${own.includes(k) ? '（Agent 设置）' : '（模型配置）'}`).join('，')
+}
 async function cancel() {
   if (!e.value) return
   try {
@@ -51,7 +60,7 @@ function describe(x: ExecEvent): string {
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item label="状态"><StatusTag :status="e.status" /> <span v-if="isActive(e.status) && e.cancel_requested_at" class="muted">已请求取消</span></el-descriptions-item>
         <el-descriptions-item label="用时">{{ formatDuration(e.duration_ms) }}</el-descriptions-item>
-        <el-descriptions-item label="Agent">{{ e.agent_name }} {{ e.agent_version_no ? `v${e.agent_version_no}` : '（测试）' }}</el-descriptions-item>
+        <el-descriptions-item label="Agent">{{ e.agent_name }} {{ e.agent_version_no ? `v${e.agent_version_no}` : e.draft_revision != null ? `（调试草稿 rev ${e.draft_revision}）` : '（测试）' }}</el-descriptions-item>
         <el-descriptions-item label="模型">{{ e.model_name }}（{{ RUNTIMES[e.runtime_type] }}）</el-descriptions-item>
         <el-descriptions-item label="用户">{{ e.username }}</el-descriptions-item>
         <el-descriptions-item label="团队">{{ e.team_name }}</el-descriptions-item>
@@ -64,6 +73,7 @@ function describe(x: ExecEvent): string {
             {{ e.model_trace.model_name }} · {{ e.model_trace.api_protocol }} · 超时 {{ e.model_trace.timeout_seconds }} 秒
             · 配置指纹 <span class="mono">{{ String(e.model_trace.fingerprint).slice(0, 12) }}</span>
             <div v-if="e.model_trace.base_url" class="muted mono">{{ e.model_trace.base_url }}</div>
+            <div v-if="params(e)">{{ params(e) }}</div>
             <div class="muted">开跑前核对过、交给运行时的配置。有没有真的调用模型，看下面的“模型调用”</div>
           </template>
           <span v-else class="muted">{{ noTrace(e) }}</span>

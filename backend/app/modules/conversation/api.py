@@ -10,6 +10,7 @@ from app.modules.conversation.schemas import (
     ConversationOut,
     MessageOut,
     RenameIn,
+    RerunIn,
     SendIn,
     TestConversationIn,
 )
@@ -31,14 +32,21 @@ async def list_conversations(ctx: Ctx, db: Db, page: PageNo = 1, size: PageSize 
 
 @router.post("", response_model=ApiResponse[ConversationOut])
 async def create(data: ConversationIn, ctx: Ctx, db: Db):
-    c = await service.create(db, ctx, data.agent_id, data.team_id, data.title)
+    c = await service.create(db, ctx, data.agent_id, data.team_id, data.title, data.variables)
     return ok((await service.to_out(db, [c]))[0])
 
 
 @router.post("/test", response_model=ApiResponse[ConversationOut])
 async def create_test(data: TestConversationIn, ctx: Ctx, db: Db):
-    c = await service.create_test(db, ctx, data.agent_id)
+    c = await service.create_test(db, ctx, data.agent_id, data.variables)
     return ok((await service.to_out(db, [c]))[0])
+
+
+@router.get("/test/latest", response_model=ApiResponse[ConversationOut | None])
+async def latest_test(agent_id: uuid.UUID, ctx: Ctx, db: Db):
+    """自己在这个 Agent 上最近的调试会话，没有就返回空。"""
+    c = await service.latest_test(db, ctx, agent_id)
+    return ok((await service.to_out(db, [c]))[0] if c else None)
 
 
 @router.patch("/{conversation_id}", response_model=ApiResponse[ConversationOut])
@@ -60,13 +68,14 @@ async def messages(conversation_id: uuid.UUID, ctx: Ctx, db: Db):
 
 @router.post("/{conversation_id}/messages", response_model=ApiResponse[SendOut])
 async def send(conversation_id: uuid.UUID, data: SendIn, ctx: Ctx, db: Db):
-    m, e = await service.send(db, ctx, conversation_id, data.content)
+    m, e = await service.send(db, ctx, conversation_id, data.content, data.expected_revision)
     return ok(SendOut(message=MessageOut.model_validate(m), execution=ExecutionOut.model_validate(e)))
 
 
 @router.post("/{conversation_id}/rerun", response_model=ApiResponse[ExecutionOut])
-async def rerun(conversation_id: uuid.UUID, ctx: Ctx, db: Db):
-    return ok(ExecutionOut.model_validate(await service.rerun(db, ctx, conversation_id)))
+async def rerun(conversation_id: uuid.UUID, ctx: Ctx, db: Db, data: RerunIn | None = None):
+    e = await service.rerun(db, ctx, conversation_id, data.expected_revision if data else None)
+    return ok(ExecutionOut.model_validate(e))
 
 
 @router.get("/{conversation_id}/executions", response_model=ApiResponse[list[ExecutionOut]])

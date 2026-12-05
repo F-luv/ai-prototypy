@@ -55,6 +55,8 @@ class Execution(IdMixin, Base):
     model_fingerprint: Mapped[str | None] = mapped_column(String(64))
     model_fp_version: Mapped[int | None] = mapped_column()
     model_timeout_seconds: Mapped[int | None] = mapped_column()
+    # 调试执行实际用的草稿 revision（普通会话为空）
+    draft_revision: Mapped[int | None] = mapped_column()
 
 
 class ExecutionEvent(IdMixin, Base):

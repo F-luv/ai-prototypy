@@ -15,6 +15,7 @@ export const allowed = (meta: RouteMeta | undefined) => {
 export const menuRoutes: RouteRecordRaw[] = [
   { path: 'workbench', name: 'workbench', component: () => import('@/views/workbench/Workbench.vue'), meta: { title: 'AI 工作台', icon: 'ChatDotRound', perms: ['agent:use'], menu: true } },
   { path: 'agents', name: 'agents', component: () => import('@/views/agents/Agents.vue'), meta: { title: 'Agent 管理', icon: 'Cpu', perms: ['agent:manage'], menu: true } },
+  { path: 'agents/:id', name: 'agent-workbench', component: () => import('@/views/agents/AgentWorkbench.vue'), meta: { title: 'Agent 工作台', perms: ['agent:manage'] } },
   { path: 'models', name: 'models', component: () => import('@/views/models/Models.vue'), meta: { title: '模型中心', icon: 'Connection', perms: ['model:manage'], menu: true } },
   { path: 'tools', name: 'tools', component: () => import('@/views/tools/Tools.vue'), meta: { title: '工具中心', icon: 'SetUp', perms: ['mcp:manage'], menu: true } },
   { path: 'skills', name: 'skills', component: () => import('@/views/Skills.vue'), meta: { title: 'Skills 管理', icon: 'Reading', perms: ['skill:manage'], menu: true } },

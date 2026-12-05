@@ -647,7 +647,7 @@ async def test_every_model_endpoint_needs_model_manage(plat, as_user, admin, wit
                 r = await u.http.request(m.upper(), url, json=None if m == "get" else {})
                 assert r.status_code == 403, f"{m} {path}"
             checked += 1
-    assert checked == 15
+    assert checked == 16  # 2.3.3 新增 GET /models/deployments/{id}/users（收回授权前的提示）
 
 
 async def test_model_admin_cannot_read_content(plat, worker, as_user, with_perms):

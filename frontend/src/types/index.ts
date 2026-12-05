@@ -50,9 +50,17 @@ export interface Skill {
   id: string; code: string; name: string; description: string; scope: string; status: string
   team_ids: string[]; version_no: number; instructions: string; updated_at: string
 }
+/** Agent 级模型参数：只含设置了的，空表示沿用模型中心的配置 */
+export interface ModelParams { temperature?: number | null; max_output_tokens?: number | null }
+/** 输入变量：只用在系统提示词里的非敏感业务数据，写法 {{name}} */
+export interface VariableDef {
+  name: string; label: string; type: 'text' | 'enum'; required: boolean; default: string | null
+  options: string[]; max_length: number | null; description: string
+}
 export interface AgentConfig {
   name: string; description: string; runtime_type: string; model_route_id: string; system_prompt: string
   max_turns: number; permission_policy: string; tool_ids: string[]; skill_ids: string[]; grant_team_ids: string[]
+  model_params: ModelParams; variables: VariableDef[]; opening: string
 }
 export interface Agent extends Omit<AgentConfig, 'model_route_id'> {
   id: string; team_id: string; team_name: string; code: string; status: string
@@ -72,7 +80,7 @@ export interface AgentVersion {
   id: string; version_no: number; runtime_type: string; system_prompt: string; max_turns: number
   permission_policy: string; tools: { tool_name: string; server_code: string }[]
   skills: { name: string; version_no: number }[]; release_note: string; created_at: string
-  model: PinnedModel | null
+  model: PinnedModel | null; model_params?: ModelParams; variables?: VariableDef[]; opening?: string
 }
 /** 版本锁定的模型。base_url 只给能管理模型的人 */
 export interface PinnedModel {
@@ -92,12 +100,20 @@ export interface Impact { token?: string; immediate: ImpactAgent[]; potential: I
 export interface UsableAgent {
   id: string; name: string; description: string; runtime_type: string; version_no: number
   model_name: string; tool_names: string[]; team_ids: string[]
+  /** 线上版本的输入变量和开场白（开场白只在界面显示，不发给模型） */
+  variables?: VariableDef[]; opening?: string
 }
-export interface Conversation { id: string; title: string; agent_id: string; agent_name: string; team_id: string; is_test: boolean; updated_at: string }
+export interface Conversation {
+  id: string; title: string; agent_id: string; agent_name: string; team_id: string; is_test: boolean; updated_at: string
+  /** 会话开始时填的变量值，整个会话固定 */
+  variables?: Record<string, string>
+}
 export interface Message { id: string; seq: number; role: 'user' | 'assistant'; content: string; execution_id: string | null; created_at: string }
 export interface Execution {
   id: string; conversation_id: string; user_message_id: string; agent_id: string; agent_name: string
   agent_version_no: number; runtime_type: string; model_name: string; username: string; team_name: string
+  /** 调试执行实际用的草稿 revision */
+  draft_revision?: number | null
   status: string; start_time: string | null; end_time: string | null; duration_ms: number | null
   error_code: string | null; error_message: string | null; input_tokens: number; output_tokens: number
   cancel_requested_at: string | null; terminated_at: string | null; created_at: string
@@ -122,4 +138,29 @@ export interface Usage {
   by_agent: { name: string; calls: number; input_tokens: number; output_tokens: number }[]
   executions: { status: string; count: number }[]
   tools: { name: string; calls: number; failures: number }[]
+}
+export interface Problem { code: string; message: string; hint: string }
+export interface ParamSupport {
+  temperature: { status: 'unsupported' | 'unverified'; note: string }
+  max_output_tokens: { status: 'unverified'; cap: number | null; note: string }
+}
+/** 资源选择器里的一个模型：路由是次要信息，usable 表示能给这个 Agent 用 */
+export interface RouteChoice {
+  id: string; code: string; name: string; is_default: boolean; deployment_id: string; deployment_name: string
+  model_name: string; provider_name: string; runtime_type: string; usable: boolean; errors: Problem[]
+  warnings: Problem[]; key: string; test_state: string; tool_calls: 'verified' | 'declared' | 'failed' | 'missing'
+  params: ParamSupport; bound: boolean; base_url?: string
+}
+export interface ToolChoice {
+  id: string; server_name: string; tool_name: string; description: string; permission_policy: string
+  usable: boolean; reason: string | null; bound: boolean
+}
+export interface SkillChoice { id: string; name: string; description: string; usable: boolean; reason: string | null; bound: boolean }
+export interface ResourceOptions {
+  team: { id: string; name: string }; runtime_type: string | null; share_team_ids: string[]
+  routes: RouteChoice[]; tools: ToolChoice[]; skills: SkillChoice[]; can_create_route: boolean
+}
+export interface CopyPlan {
+  source: string; route_problem: string | null; unusable: { tools: string[]; skills: string[] }
+  notes: string[]; code_taken: boolean; suggested_code: string; agent?: Agent
 }

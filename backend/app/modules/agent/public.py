@@ -98,6 +98,31 @@ async def impacted(db: AsyncSession, pins: dict[uuid.UUID, str], active: set[uui
     return sorted(out, key=lambda i: (i.agent.name, i.version_no))
 
 
+async def users_of_deployment(
+    db: AsyncSession, deployment_id: uuid.UUID, route_ids: set[uuid.UUID], keep_team_ids: set[uuid.UUID]
+) -> list[AgentRef]:
+    """只留下 keep_team_ids 的模型授权后，哪些 Agent 会用不了。只读。
+    草稿绑的路由在 route_ids 里（指向这个模型的路由，由模型中心给出），或者线上版本锁定了这个模型，
+    并且归属团队或共享团队里有不在 keep_team_ids 里的（已删除的除外）。"""
+    drafts = select(AgentModelBinding.agent_id).where(AgentModelBinding.model_route_id.in_(route_ids))
+    online = (
+        select(AgentDefinition.id)
+        .join(AgentVersionModel, AgentVersionModel.version_id == AgentDefinition.current_version_id)
+        .where(AgentVersionModel.deployment_id == deployment_id)
+    )
+    stmt = (
+        select(AgentDefinition)
+        .where(AgentDefinition.status != "deleted", or_(AgentDefinition.id.in_(drafts), AgentDefinition.id.in_(online)))
+        .order_by(AgentDefinition.name)
+    )
+    out = []
+    for a in await db.scalars(stmt):
+        shared = set(await db.scalars(select(AgentGrant.team_id).where(AgentGrant.agent_id == a.id)))
+        if ({a.team_id} | shared) - keep_team_ids:
+            out.append(AgentRef(a.id, a.code, a.name, a.team_id))
+    return out
+
+
 # 线上版本里的工具和 Skill 存在 JSON 里，没有外键，要这样查
 _ONLINE = """
     SELECT a.id FROM agent_definition a JOIN agent_version v ON v.id = a.current_version_id

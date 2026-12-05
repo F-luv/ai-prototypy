@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { withImpactConfirm } from '@/utils/impact'
-import { ElMessage, type FormInstance } from 'element-plus'
+import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { modelApi, systemApi } from '@/api'
 import PageTable from '@/components/PageTable.vue'
@@ -40,10 +40,30 @@ async function edit(d: Deployment | null) {
   data.team_ids = [...data.team_ids]
   visible.value = true
 }
-function save() {
+/**
+ * 收回团队授权前的提示（只是提示，不需要确认凭证，不妨碍紧急撤权）：列出会用不了这个模型的 Agent。
+ * 授权本来就是每次都现查的，收回后用它的 Agent 会马上被拒绝。返回 false 表示用户选了“先不改”。
+ */
+async function warnRevoke(d: Deployment): Promise<boolean> {
+  const keep = data.scope === 'global' ? null : data.team_ids
+  const removed = keep !== null && (d.scope === 'global' || d.team_ids.some((t) => !keep.includes(t)))
+  if (!removed) return true
+  const users = await modelApi.deploymentUsers(d.id, keep).catch(() => null)
+  if (!users || (!users.agents.length && !users.others)) return true
+  const names = users.agents.map((a) => a.name).join('、')
+  const text = `收回授权后，这些 Agent 会马上用不了这个模型（正在用的会被拒绝）：${names || '你看不到的 Agent'}${names && users.others ? '，还有你看不到的其他 Agent' : ''}。`
+  try {
+    await ElMessageBox.confirm(text, '收回授权会影响正在用这个模型的 Agent', { type: 'warning', confirmButtonText: '仍然收回', cancelButtonText: '先不改' })
+    return true
+  } catch {
+    return false
+  }
+}
+async function save() {
   const { provider_id, ...fields } = data
   const body = { ...fields, temperature: noTemperature.value ? null : data.temperature }
   const id = editing.value?.id
+  if (editing.value && !(await warnRevoke(editing.value))) return
   // 改模型名、类型、温度、输出长度会影响锁定了旧配置的 Agent 版本：先确认影响再改
   const save = () => id
     ? withImpactConfirm((token, silent) => modelApi.updateDeployment(id, { ...body, confirm_token: token }, { silent }))

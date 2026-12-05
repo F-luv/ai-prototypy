@@ -7,7 +7,7 @@ import asyncio
 import uuid
 
 import pytest
-from platform_kit import KEY, ask, revision, send, start, wait_done
+from platform_kit import KEY, ask, debug_body, revision, send, start, wait_done
 from sqlalchemy import text
 from test_agent_lifecycle import config_of, deployment, mark_verified, new_model, publish, raw, status_of
 from test_agent_security_fixes import pin_version, run_queued, set_roles, started  # noqa: F401
@@ -605,7 +605,8 @@ async def test_claude_session_resumes_only_for_the_same_version_model_and_finger
     plat, as_user, worker, db, requests_seen
 ):
     """只有上一轮和这一轮的版本、模型、行为指纹都一样，才接着上一轮的 SDK 会话；否则用平台保存的历史新开会话，
-    并且用新版本自己的系统提示词。历史缺指纹时不当作兼容。调试每次是新版本，不接着旧会话。"""
+    并且用新版本自己的系统提示词。历史缺指纹时不当作兼容。
+    调试（2.3.3）：草稿没变时复用同一个调试版本，可以接着上一轮；草稿改了就是新版本，不接着旧会话。"""
     alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
     a = await plat.published("claude", system_prompt="第一版提示词")
     c = await start(alice, a["id"], plat.team_a)
@@ -627,7 +628,11 @@ async def test_claude_session_resumes_only_for_the_same_version_model_and_finger
     tc = (await plat.admin.post("/conversations/test", {"agent_id": a["id"]}))["id"]
     await ask(plat.admin, tc, "调试一")
     await ask(plat.admin, tc, "调试二")
-    assert requests_seen[-1]["resume"] is None, "调试每次生成新版本，不接着旧会话"
+    assert requests_seen[-1]["resume"], "草稿没变：复用同一个调试版本，接着上一轮"
+    await plat.admin.put(f"/agents/{a['id']}", await config_of(plat, a["id"], system_prompt="第三版提示词"))
+    await ask(plat.admin, tc, "调试三")
+    assert requests_seen[-1]["resume"] is None, "草稿改了：新的调试版本，不接着旧会话"
+    assert requests_seen[-1]["prompt"] == "第三版提示词" and requests_seen[-1]["history"] == 4
 
 
 @pytest.mark.parametrize("change", ["model_fingerprint = NULL", "model_fingerprint = repeat('0', 64)", "model_id"])
@@ -651,7 +656,7 @@ async def test_claude_session_not_resumed_when_previous_run_differs(plat, as_use
 
 async def test_entry_points_use_the_documented_version(plat, as_user, worker, db):
     """普通会话（含历史会话）发消息、重新执行：用 Agent 当前的线上版本和它锁定的模型。
-    调试会话每发一次，都按当前草稿生成新的调试版本并锁定模型。"""
+    调试会话每发一次，都按当前草稿检查；有效配置没变就复用上一个调试版本，变了就生成新的，并锁定模型。"""
     alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
     a = await plat.published(system_prompt="第一版")
     c = await start(alice, a["id"], plat.team_a)
@@ -666,7 +671,10 @@ async def test_entry_points_use_the_documented_version(plat, as_user, worker, db
 
     tc = (await plat.admin.post("/conversations/test", {"agent_id": a["id"]}))["id"]
     debug = [await plat.admin.get(f"/executions/{(await ask(plat.admin, tc, x))['id']}") for x in ("一", "二")]
-    assert debug[0]["agent_version_id"] != debug[1]["agent_version_id"], "继续调试会按当前草稿重新生成"
+    assert debug[0]["agent_version_id"] == debug[1]["agent_version_id"], "草稿没变：复用调试版本"
+    await plat.admin.put(f"/agents/{a['id']}", await config_of(plat, a["id"], system_prompt="第三版"))
+    debug.append(await plat.admin.get(f"/executions/{(await ask(plat.admin, tc, '三'))['id']}"))
+    assert debug[2]["agent_version_id"] != debug[1]["agent_version_id"], "草稿改了：按当前草稿重新生成"
     for r in debug:
         pin = await pin_row(db, r["agent_version_id"])
         assert pin["source"] == "test" and pin["fingerprint"] == r["model_trace"]["fingerprint"]
@@ -911,7 +919,8 @@ async def test_pinned_model_cannot_be_deleted(plat):
 async def test_debug_snapshot_pins_model(plat, db):
     a = await plat.agent()
     c = (await plat.admin.post("/conversations/test", {"agent_id": a["id"]}))["id"]
-    vid = (await plat.admin.post(f"/conversations/{c}/messages", {"content": "你好"}))["execution"]["agent_version_id"]
+    body = await debug_body(c, "你好")
+    vid = (await plat.admin.post(f"/conversations/{c}/messages", body))["execution"]["agent_version_id"]
     row = await pin_row(db, vid)
     assert (row["source"], row["state"]) == ("test", "pinned")
     assert await status_of(plat, a["id"]) == "draft"

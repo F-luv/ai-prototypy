@@ -18,6 +18,13 @@ export const useChat = defineStore('chat', () => {
   const sending = ref(false)
   const streamError = ref('')
   const abort = shallowRef<AbortController | null>(null)
+  /** 新建普通会话时填的输入变量值，整个会话固定 */
+  const newVariables = ref<Record<string, string>>({})
+  /**
+   * 调试会话发送前调用（Agent 工作台设置）：有未保存的修改时先保存，返回要绑定的草稿 revision。
+   * 返回 null 表示不发送（比如保存失败），输入框里的内容会还给用户。
+   */
+  const debugHook = shallowRef<(() => Promise<number | null>) | null>(null)
 
   const agent = computed(() => agents.value.find((a) => a.id === (current.value?.agent_id ?? agentId.value)) ?? null)
   const busy = computed(() => sending.value || (!!run.value && isActive(run.value.status)))
@@ -84,8 +91,8 @@ export const useChat = defineStore('chat', () => {
   async function send(content: string) {
     sending.value = true
     try {
-      if (!current.value) current.value = await chatApi.create(agentId.value, teamId.value)
-      const r = await chatApi.send(current.value.id, content)
+      if (!current.value) current.value = await chatApi.create(agentId.value, teamId.value, newVariables.value)
+      const r = await chatApi.send(current.value.id, content, await debugRevision())
       messages.value.push(r.message)
       if (current.value.title === '新会话') current.value.title = content.trim().split('\n')[0].slice(0, 40)
       if (!current.value.is_test) void loadConversations()
@@ -98,13 +105,20 @@ export const useChat = defineStore('chat', () => {
     if (!current.value) return
     sending.value = true
     try {
-      const e = await chatApi.rerun(current.value.id)
+      const e = await chatApi.rerun(current.value.id, await debugRevision())
       const user = messages.value.find((m) => m.id === e.user_message_id)
       messages.value = messages.value.filter((m) => m.seq <= (user?.seq ?? Infinity))
       void follow(e)
     } finally {
       sending.value = false
     }
+  }
+  /** 普通会话不用 revision；调试会话必须有，拿不到就不发送 */
+  async function debugRevision(): Promise<number | undefined> {
+    if (!current.value?.is_test) return undefined
+    const rev = await debugHook.value?.()
+    if (rev == null) throw new Error('没有可调试的草稿 revision')
+    return rev
   }
   async function stop() {
     const view = run.value
@@ -131,6 +145,7 @@ export const useChat = defineStore('chat', () => {
   }
   return {
     agents, agentId, teamId, conversations, current, messages, executions, run, streamError, agent, busy,
+    newVariables, debugHook,
     loadAgents, pickTeam, loadConversations, startNew, open, send, rerun, stop, decide, rename, remove, leave,
   }
 })

@@ -23,7 +23,8 @@ export function showError(api: ApiError) {
   if (LONG.has(api.code)) void ElMessageBox.alert(api.message, '没有完成', { type: 'warning' })
   else ElMessage.error(api.message)
 }
-const http = axios.create({ baseURL: '/api/v1', headers: HEADERS, timeout: 60_000 })
+// 数组参数写成 a=1&a=2（后端 FastAPI 的格式），不写成 a[]=1
+const http = axios.create({ baseURL: '/api/v1', headers: HEADERS, timeout: 60_000, paramsSerializer: { indexes: null } })
 
 export interface Options extends AxiosRequestConfig { silent?: boolean }
 

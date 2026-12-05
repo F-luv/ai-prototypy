@@ -41,6 +41,9 @@ export const modelApi = {
   createDeployment: (d: P) => post('/models/deployments', d),
   updateDeployment: (id: string, d: P, o?: Options) => patch(`/models/deployments/${id}`, d, o),
   deleteDeployment: (id: string) => del(`/models/deployments/${id}`),
+  /** 只给 keep_team_ids 留授权后，哪些 Agent 会用不了这个模型。只是提示 */
+  deploymentUsers: (id: string, keep_team_ids: string[]) =>
+    get<{ agents: { id: string; code: string; name: string }[]; others: boolean }>(`/models/deployments/${id}/users`, { keep_team_ids }),
   testDeployment: (id: string) => post<{ ok: boolean; code: string; message: string; latency_ms: number; verified: Record<string, boolean> }>(`/models/deployments/${id}/test`),
   routes: () => get<T.ModelRoute[]>('/models/routes'),
   createRoute: (d: P) => post('/models/routes', d),
@@ -71,12 +74,17 @@ export const agentApi = {
   usable: () => get<T.UsableAgent[]>('/agents/usable'),
   list: (p: P) => get<T.Page<T.Agent>>('/agents', p),
   create: (d: P) => post<T.Agent>('/agents', d),
-  update: (id: string, d: P) => put<T.Agent>(`/agents/${id}`, d),
+  update: (id: string, d: P, o?: Options) => put<T.Agent>(`/agents/${id}`, d, o),
   remove: (id: string) => del(`/agents/${id}`),
-  publish: (id: string, release_note: string, expected_revision: number) =>
-    post<T.AgentVersion>(`/agents/${id}/publish`, { release_note, expected_revision }),
+  detail: (id: string, o?: Options) => get<T.Agent>(`/agents/${id}`, {}, o),
+  /** 资源选择器。已有 Agent 由服务端按它真实的归属团队判断 */
+  resourceOptions: (p: { agent_id?: string; team_id?: string; runtime_type?: string; share_team_ids?: string[] }) =>
+    get<T.ResourceOptions>('/agents/resource-options', p),
+  copy: (id: string, d: P, o?: Options) => post<T.CopyPlan>(`/agents/${id}/copy`, d, o),
+  publish: (id: string, release_note: string, expected_revision: number, o?: Options) =>
+    post<T.AgentVersion>(`/agents/${id}/publish`, { release_note, expected_revision }, o),
   check: (id: string) => get<T.AgentCheck>(`/agents/${id}/check`),
-  enable: (id: string) => post(`/agents/${id}/enable`),
+  enable: (id: string, o?: Options) => post(`/agents/${id}/enable`, undefined, o),
   disable: (id: string) => post(`/agents/${id}/disable`),
   archive: (id: string) => post(`/agents/${id}/archive`),
   unarchive: (id: string) => post(`/agents/${id}/unarchive`),
@@ -89,14 +97,20 @@ export const agentApi = {
 }
 export const chatApi = {
   list: (p: P) => get<T.Page<T.Conversation>>('/conversations', p),
-  create: (agent_id: string, team_id: string) => post<T.Conversation>('/conversations', { agent_id, team_id }),
-  createTest: (agent_id: string) => post<T.Conversation>('/conversations/test', { agent_id }),
+  create: (agent_id: string, team_id: string, variables: Record<string, string> = {}) =>
+    post<T.Conversation>('/conversations', { agent_id, team_id, variables }),
+  createTest: (agent_id: string, variables: Record<string, string> = {}) =>
+    post<T.Conversation>('/conversations/test', { agent_id, variables }),
+  /** 自己在这个 Agent 上最近的调试会话，没有就是 null */
+  latestTest: (agent_id: string) => get<T.Conversation | null>('/conversations/test/latest', { agent_id }),
   rename: (id: string, title: string) => patch<T.Conversation>(`/conversations/${id}`, { title }),
   remove: (id: string) => del(`/conversations/${id}`),
   messages: (id: string) => get<T.Message[]>(`/conversations/${id}/messages`),
   executions: (id: string) => get<T.Execution[]>(`/conversations/${id}/executions`),
-  send: (id: string, content: string) => post<{ message: T.Message; execution: T.Execution }>(`/conversations/${id}/messages`, { content }),
-  rerun: (id: string) => post<T.Execution>(`/conversations/${id}/rerun`),
+  /** 调试会话要带上看到的草稿 revision */
+  send: (id: string, content: string, expected_revision?: number) =>
+    post<{ message: T.Message; execution: T.Execution }>(`/conversations/${id}/messages`, { content, expected_revision }),
+  rerun: (id: string, expected_revision?: number) => post<T.Execution>(`/conversations/${id}/rerun`, { expected_revision }),
 }
 export const executionApi = {
   list: (p: P) => get<T.Page<T.Execution>>('/executions', p),

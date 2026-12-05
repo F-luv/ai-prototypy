@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequest, Concealed, Conflict, NotFound
 from app.db.query import like, paginate
-from app.modules.agent import checks, public, versions
+from app.modules.agent import checks, public, variables, versions
 from app.modules.agent.models import (
     AgentDefinition,
     AgentGrant,
@@ -23,9 +23,13 @@ from app.modules.model import public as models
 from app.modules.organization import public as organization
 from app.modules.permission.context import AccessContext
 from app.modules.skill import service as skills
-from app.modules.skill.models import AgentSkillBinding, SkillDefinition
+from app.modules.skill.models import AgentSkillBinding, SkillDefinition, SkillVersion
 
 _BINDINGS = ("model_route_id", "tool_ids", "skill_ids", "grant_team_ids")
+# 2.3.3 新增的配置。接口不传表示保持现在的设置
+_EXTRA = ("model_params", "variables", "opening")
+# 调试版本复用：有效配置摘要的算法版本。改了摘要覆盖的内容就要加 1，旧摘要不再匹配，不会被误复用
+HASH_VERSION = 1
 
 
 def check_runtime(runtime_type: str, model: models.ModelInfo) -> None:
@@ -119,9 +123,33 @@ async def _lock_routes(db: AsyncSession, a: AgentDefinition, route_id: uuid.UUID
         await models.lock_route(db, r)
 
 
+def _fields(data: AgentConfig, a: AgentDefinition | None) -> dict:
+    """草稿要写入的字段。新增的三项不传就保持现在的值；变量定义和提示词一起检查。"""
+    out = data.model_dump(exclude=set(_BINDINGS) | set(_EXTRA))
+    if data.model_params is not None:
+        out["model_params"] = models.params.normalize(data.model_params)
+    else:
+        out["model_params"] = dict(a.model_params) if a else {}
+    if data.variables is not None:
+        out["variables"] = variables.normalize(data.variables)
+    else:
+        out["variables"] = list(a.variables) if a else []
+    out["opening"] = data.opening if data.opening is not None else (a.opening if a else "")
+    variables.check_definitions(out["variables"], out["system_prompt"])
+    return out
+
+
+async def check_params(db: AsyncSession, route_id: uuid.UUID, params: dict) -> None:
+    """Agent 级参数必须是路由现在指向的模型能接受的。不支持就拒绝，不悄悄忽略。"""
+    errors, _ = models.params.problems(await models.route_param_support(db, route_id), params)
+    if errors:
+        raise BadRequest(errors[0][1], code=errors[0][0])
+
+
 async def _save_bindings(db: AsyncSession, ctx: AccessContext, a: AgentDefinition, data: AgentConfig) -> None:
     await _lock_routes(db, a, data.model_route_id)
     check_runtime(data.runtime_type, await models.info_of_route(db, data.model_route_id))
+    await check_params(db, data.model_route_id, a.model_params)
     grants = set(data.grant_team_ids) - {a.team_id}
     current = set(await _ids(db, AgentGrant.team_id, AgentGrant.agent_id == a.id))
     # 只有管理员能分享给任意团队；开发者只能分享给自己所在的团队
@@ -152,7 +180,7 @@ async def create(db: AsyncSession, ctx: AccessContext, data: AgentIn) -> AgentOu
     await organization.require_active_team(db, data.team_id)
     if await db.scalar(select(AgentDefinition.id).where(AgentDefinition.code == data.code)):
         raise Conflict("Agent 编码已存在")
-    a = AgentDefinition(**data.model_dump(exclude=set(_BINDINGS)), created_by=ctx.user_id)
+    a = AgentDefinition(**_fields(data, None), created_by=ctx.user_id)
     db.add(a)
     await db.flush()
     await _save_bindings(db, ctx, a, data)
@@ -161,12 +189,12 @@ async def create(db: AsyncSession, ctx: AccessContext, data: AgentIn) -> AgentOu
     return await to_out(db, a)
 
 
-def _changes(before: AgentOut, data: AgentConfig) -> tuple[list[str], dict]:
-    """改了哪些字段，只记名字，不记内容（提示词可能有敏感信息）。共享团队记增减的团队编号。"""
+def _changes(before: AgentOut, data: AgentConfig, new: dict) -> tuple[list[str], dict]:
+    """改了哪些字段，只记名字，不记内容（提示词、变量可能有敏感信息）。共享团队记增减的团队编号。"""
     fields = []
-    for k, v in data.model_dump().items():
+    for k, v in (data.model_dump(exclude=set(_EXTRA)) | {k: new[k] for k in _EXTRA}).items():
         old = getattr(before, k)
-        same = set(old) == set(v) if isinstance(v, list) else old == v
+        same = set(old) == set(v) if isinstance(v, list) and k != "variables" else old == v
         if not same:
             fields.append(k)
     old, new = set(before.grant_team_ids) - {before.team_id}, set(data.grant_team_ids) - {before.team_id}
@@ -181,8 +209,9 @@ async def update(
     a = await get_managed(db, ctx, agent_id, lock=True)
     require_editable(a)
     require_revision(a, expected_revision)
-    fields, grants = _changes(await to_out(db, a), data)
-    for k, v in data.model_dump(exclude=set(_BINDINGS)).items():
+    new = _fields(data, a)
+    fields, grants = _changes(await to_out(db, a), data, new)
+    for k, v in new.items():
         setattr(a, k, v)
     a.updated_by, a.revision = ctx.user_id, a.revision + 1
     await _save_bindings(db, ctx, a, data)
@@ -201,14 +230,15 @@ async def delete_agent(db: AsyncSession, ctx: AccessContext, agent_id: uuid.UUID
     await db.commit()
 
 
-async def snapshot(db: AsyncSession, ctx: AccessContext, a: AgentDefinition, kind: str, note: str = "") -> AgentVersion:
-    """把草稿固化成不可变版本。发布和测试都走这里，规则一致。"""
+async def _content(db: AsyncSession, a: AgentDefinition) -> tuple[dict, models.Pin]:
+    """草稿现在的有效配置，按版本的样子整理好；同时锁定路由现在指向的模型。发布和调试都走这里，规则一致。"""
     route_id = await db.scalar(select(AgentModelBinding.model_route_id).where(AgentModelBinding.agent_id == a.id))
     if not route_id:
         raise BadRequest("请先绑定模型")
     # 锁住路由、模型、供应商，再记下路由现在指向的模型和行为指纹。以后运行只认这个，不再看路由
     await models.lock_route(db, route_id)
     check_runtime(a.runtime_type, await models.resolve_route(db, route_id, a.team_id))
+    await check_params(db, route_id, a.model_params)
     pin = await models.pin_route(db, route_id)
     tool_ids = set(await _ids(db, AgentToolBinding.tool_id, AgentToolBinding.agent_id == a.id))
     await capability.ensure_usable(db, a.team_id, tool_ids)
@@ -236,6 +266,39 @@ async def snapshot(db: AsyncSession, ctx: AccessContext, a: AgentDefinition, kin
         skill_list.append(
             {"skill_id": str(sid), "name": s.name, "version_no": v.version_no, "instructions": v.instructions}
         )
+    content = {
+        "runtime_type": a.runtime_type,
+        "model_route_id": route_id,
+        "system_prompt": a.system_prompt,
+        "max_turns": a.max_turns,
+        "permission_policy": a.permission_policy,
+        "tools": tools,
+        "skills": skill_list,
+        "model_params": dict(a.model_params),
+        "variables": list(a.variables),
+        "opening": a.opening,
+    }
+    return content, pin
+
+
+# 调试版本摘要覆盖的有效配置：锁定的模型（编号、行为指纹、算法版本）、提示词、轮数、权限策略、
+# 工具（编号、名字、说明、参数格式）、Skill（编号、名字、版本号、全文）、Agent 参数、变量定义、开场白。
+# 路由编号不算（运行只认锁定的模型），模型和供应商的显示名不算（和 SC-203 的行为比较规则一致）
+_HASHED = ("runtime_type", "system_prompt", "max_turns", "permission_policy", "tools", "skills",
+           "model_params", "variables", "opening")  # fmt: skip
+
+
+def config_hash(content: dict, pin: models.Pin) -> str:
+    return versions.digest(
+        {"hash_version": HASH_VERSION, "model": [str(pin.deployment_id), pin.fingerprint, pin.fp_version]}
+        | {k: content[k] for k in _HASHED}
+    )
+
+
+async def _insert(
+    db: AsyncSession, ctx: AccessContext, a: AgentDefinition, kind: str, note: str, content: dict, pin: models.Pin,
+    config: str | None = None,
+) -> AgentVersion:  # fmt: skip
     number = 0
     if kind == "published":
         # 锁住定义行，避免两个人同时发布出相同的版本号
@@ -250,21 +313,42 @@ async def snapshot(db: AsyncSession, ctx: AccessContext, a: AgentDefinition, kin
         agent_id=a.id,
         kind=kind,
         version_no=number,
-        runtime_type=a.runtime_type,
-        model_route_id=route_id,
-        system_prompt=a.system_prompt,
-        max_turns=a.max_turns,
-        permission_policy=a.permission_policy,
-        tools=tools,
-        skills=skill_list,
         release_note=note,
         created_by=ctx.user_id,
+        config_hash=config,
+        hash_version=HASH_VERSION if config else None,
+        source_revision=a.revision,
+        **content,
     )
     db.add(version)
     await db.flush()
     versions.record_pin(db, version, pin)
     await db.flush()
     return version
+
+
+async def snapshot(db: AsyncSession, ctx: AccessContext, a: AgentDefinition, kind: str, note: str = "") -> AgentVersion:
+    """把草稿固化成不可变版本。"""
+    content, pin = await _content(db, a)
+    return await _insert(db, ctx, a, kind, note, content, pin)
+
+
+async def test_version(db: AsyncSession, ctx: AccessContext, a: AgentDefinition) -> AgentVersion:
+    """调试用的版本：草稿的有效配置和已有的调试版本完全一样就复用，否则新建。
+
+    调用前已锁住 Agent 行、跑过完整的实时检查。同一份配置并发调试也只生成一个（行锁之外还有部分唯一索引兜底）。
+    升级前的调试版本没有摘要，不补造、不复用、不删除。"""
+    content, pin = await _content(db, a)
+    h = config_hash(content, pin)
+    found = await db.scalar(
+        select(AgentVersion)
+        .where(AgentVersion.agent_id == a.id, AgentVersion.kind == "test",
+               AgentVersion.hash_version == HASH_VERSION, AgentVersion.config_hash == h)
+        .limit(1)
+    )  # fmt: skip
+    if found is not None:
+        return found
+    return await _insert(db, ctx, a, "test", "", content, pin, h)
 
 
 async def publish(
@@ -412,6 +496,7 @@ async def restore(
         raise Conflict("预览之后情况有变化，请重新预览再恢复", code="RESTORE_PREVIEW_STALE")
     a.runtime_type, a.system_prompt = v.runtime_type, v.system_prompt
     a.max_turns, a.permission_policy = v.max_turns, v.permission_policy
+    a.model_params, a.variables, a.opening = dict(v.model_params), list(v.variables), v.opening
     await db.execute(delete(AgentModelBinding).where(AgentModelBinding.agent_id == a.id))
     db.add(AgentModelBinding(agent_id=a.id, model_route_id=v.model_route_id))
     tools = {uuid.UUID(t["tool_id"]) for t in v.tools}
@@ -427,3 +512,128 @@ async def restore(
     audit.record(db, ctx, "agent.restore", "agent", a.id, version=v.version_no, skipped=skipped)
     await db.commit()
     return await to_out(db, a)
+
+
+# ---- 复制 ----
+
+
+async def copy(db: AsyncSession, ctx: AccessContext, agent_id: uuid.UUID, data) -> dict:
+    """复制成新草稿（D-03、AR-306）。要能管理原 Agent 和目标团队。
+
+    复制：运行时、模型路由、提示词、最大轮数、工具权限、Agent 参数、变量定义、开场白、工具和 Skill 的绑定。
+    不复制：共享团队、会话、执行记录、版本（含调试版本）、启停状态。新草稿 revision 从 0 开始，不自动发布。
+    原来的模型路由对目标团队不能用时拒绝，要用户明确选一个能用的，不自动换成默认模型。
+    目标团队不能用的工具、Skill，用户确认后才去掉，并记审计。从历史版本复制时，列出和版本锁定内容不一样的地方。"""
+    src = await get_managed(db, ctx, agent_id)
+    if not public.manages(ctx, data.team_id):
+        raise Concealed("团队不存在")
+    await organization.require_active_team(db, data.team_id)
+    notes: list[str] = []
+    if data.source == "draft":
+        cfg = {"runtime_type": src.runtime_type, "system_prompt": src.system_prompt, "max_turns": src.max_turns,
+               "permission_policy": src.permission_policy, "model_params": dict(src.model_params),
+               "variables": list(src.variables), "opening": src.opening}  # fmt: skip
+        route = await db.scalar(select(AgentModelBinding.model_route_id).where(AgentModelBinding.agent_id == src.id))
+        tools = set(await _ids(db, AgentToolBinding.tool_id, AgentToolBinding.agent_id == src.id))
+        skill_ids = set(await _ids(db, AgentSkillBinding.skill_id, AgentSkillBinding.agent_id == src.id))
+        label = "草稿"
+    else:
+        try:
+            v = await _version(db, src, uuid.UUID(data.source))
+        except ValueError:
+            raise NotFound("版本不存在") from None
+        cfg = {"runtime_type": v.runtime_type, "system_prompt": v.system_prompt, "max_turns": v.max_turns,
+               "permission_policy": v.permission_policy, "model_params": dict(v.model_params),
+               "variables": list(v.variables), "opening": v.opening}  # fmt: skip
+        route = v.model_route_id
+        tools = {uuid.UUID(t["tool_id"]) for t in v.tools}
+        skill_ids = {uuid.UUID(s["skill_id"]) for s in v.skills}
+        label = f"v{v.version_no}"
+        # 新草稿会按路由现在指向的模型、Skill 的最新版本运行，和版本锁定的不一定一样
+        pin = await versions.pin_of(db, v.id)
+        try:
+            now = await models.pin_route(db, route)
+            if pin is None or pin.deployment_id != now.deployment_id:
+                was = pin.config.get("deployment_name", "查不到的模型") if pin else "查不到的模型"
+                notes.append(f"模型路由现在指向 {now.config['deployment_name']}，复制后用它；这个版本锁定的是 {was}")
+            elif pin.fingerprint != now.fingerprint:
+                notes.append("模型还是同一个，但配置在这个版本发布后改过，复制后用现在的配置")
+        except NotFound:
+            pass
+        for s in v.skills:
+            sid = uuid.UUID(s["skill_id"])
+            latest = await db.scalar(select(func.max(SkillVersion.version_no)).where(SkillVersion.skill_id == sid))
+            if latest is not None and latest != s["version_no"]:
+                notes.append(f"Skill {s['name']} 这个版本用的是 v{s['version_no']}，复制后会用最新的 v{latest}")
+    if data.model_route_id is not None:
+        if data.model_route_id != route:
+            notes.append("按你的选择换了模型")
+        route = data.model_route_id
+    route_problem = await _route_problem(db, route, cfg["runtime_type"], data.team_id, cfg["model_params"])
+    bad_tools = await capability.unusable(db, data.team_id, tools)
+    bad_skills = await skills.unusable(db, data.team_id, skill_ids)
+    tool_names = await capability.names(db, bad_tools)
+    skill_names = dict((await db.execute(select(SkillDefinition.id, SkillDefinition.name)
+                                         .where(SkillDefinition.id.in_(bad_skills)))).all())  # fmt: skip
+    unusable = {
+        "tools": sorted(tool_names.get(i, "已删除的工具") for i in bad_tools),
+        "skills": sorted(skill_names.get(i, "已删除的 Skill") for i in bad_skills),
+    }
+    code_taken = bool(await db.scalar(select(AgentDefinition.id).where(AgentDefinition.code == data.code)))
+    suggested = await _free_code(db, data.code) if code_taken else data.code
+    plan = {"source": label, "route_problem": route_problem, "unusable": unusable, "notes": notes,
+            "code_taken": code_taken, "suggested_code": suggested}  # fmt: skip
+    if data.dry_run:
+        return plan
+    if code_taken:
+        raise Conflict(f"编码 {data.code} 已经被用了，可以用 {plan['suggested_code']}", code="AGENT_CODE_EXISTS",
+                       details=plan)  # fmt: skip
+    if route_problem:
+        raise Conflict(f"{route_problem}。请选一个目标团队能用的模型", code="COPY_ROUTE_UNUSABLE", details=plan)
+    if (bad_tools or bad_skills) and not data.drop_unusable:
+        raise Conflict("有目标团队不能用的工具或 Skill，确认去掉后才能复制", code="COPY_RESOURCES_UNUSABLE",
+                       details=plan)  # fmt: skip
+    variables.check_definitions(cfg["variables"], cfg["system_prompt"])
+    a = AgentDefinition(code=data.code, name=data.name, team_id=data.team_id, description=src.description,
+                        created_by=ctx.user_id, **cfg)  # fmt: skip
+    db.add(a)
+    await db.flush()
+    db.add(AgentModelBinding(agent_id=a.id, model_route_id=route))
+    db.add_all([AgentToolBinding(agent_id=a.id, tool_id=i) for i in tools - bad_tools])
+    db.add_all([AgentSkillBinding(agent_id=a.id, skill_id=i) for i in skill_ids - bad_skills])
+    audit.record(db, ctx, "agent.copy", "agent", a.id, source=str(src.id), from_version=label,
+                 dropped=unusable["tools"] + unusable["skills"])  # fmt: skip
+    await db.commit()
+    return plan | {"agent": (await to_out(db, a)).model_dump(mode="json")}
+
+
+async def _route_problem(
+    db: AsyncSession, route_id: uuid.UUID | None, runtime_type: str, team_id: uuid.UUID, params: dict
+) -> str | None:
+    """路由对目标团队能不能用。能用返回 None。会锁住路由、模型、供应商，和保存草稿一样。"""
+    if route_id is None:
+        return "原来没有绑定模型"
+    try:
+        await models.lock_route(db, route_id)
+        info = await models.info_of_route(db, route_id)
+    except NotFound:
+        return "原来的模型路由已经不存在"
+    if not info.enabled:
+        return f"模型 {info.name} 已停用"
+    if info.runtime_type != runtime_type:
+        return f"模型 {info.name} 和运行时不匹配"
+    if await models.missing_grants(db, info.deployment_id, {team_id}):
+        return f"目标团队没有模型 {info.name} 的授权"
+    errors, _ = models.params.problems(await models.route_param_support(db, route_id), params)
+    if errors:
+        return errors[0][1]
+    return None
+
+
+async def _free_code(db: AsyncSession, code: str) -> str:
+    base = f"{code[:40]}-copy"
+    for n in range(1, 100):
+        candidate = base if n == 1 else f"{base}-{n}"
+        if not await db.scalar(select(AgentDefinition.id).where(AgentDefinition.code == candidate)):
+            return candidate
+    return f"{base}-{uuid.uuid4().hex[:6]}"

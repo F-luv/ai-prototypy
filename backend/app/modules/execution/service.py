@@ -123,11 +123,17 @@ async def _model_trace(db: AsyncSession, ctx: AccessContext, e: Execution) -> di
     if not (ctx.is_admin or ctx.has("model:manage")):
         config.pop("base_url", None)
     config.pop("timeout_seconds", None)  # 锁定时的超时，不一定是实际用的
+    # Agent 级参数在版本里，版本不可变；开跑前按锁定的配置核对过，所以“模型配置 + Agent 覆盖”就是实际发送的
+    version = await db.get(AgentVersion, e.agent_version_id)
+    params = dict(version.model_params or {}) if version else {}
+    sent = model_center.params.effective(config.get("temperature"), config.get("max_output_tokens"), params)
     return config | {
         "deployment_id": str(e.model_id),
         "fingerprint": e.model_fingerprint,
         "fp_version": e.model_fp_version,
         "timeout_seconds": e.model_timeout_seconds,
+        "agent_params": params,
+        "effective_params": sent,
     }
 
 

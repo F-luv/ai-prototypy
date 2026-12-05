@@ -5,14 +5,14 @@ import { ref } from 'vue'
 export function useDialog() {
   const visible = ref(false)
   const saving = ref(false)
-  async function submit(form: FormInstance | undefined, action: () => Promise<unknown>, done: () => void, message = '已保存') {
+  async function submit<T>(form: FormInstance | undefined, action: () => Promise<T>, done: (result: T) => void, message = '已保存') {
     if (form && !(await form.validate().catch(() => false))) return
     saving.value = true
     try {
-      await action()
+      const result = await action()
       visible.value = false
       ElMessage.success(message)
-      done()
+      done(result)
     } catch {
       /* 错误提示由请求层统一弹出 */
     } finally {

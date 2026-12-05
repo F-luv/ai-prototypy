@@ -1,15 +1,17 @@
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from app.api.deps import Ctx, Db, PageNo, PageSize, require
 from app.core.response import ApiResponse, Page, ok
-from app.modules.agent import access, service
+from app.modules.agent import access, resources, service
 from app.modules.agent.schemas import (
     AgentConfig,
     AgentIn,
     AgentOut,
     AgentUpdate,
+    CopyIn,
     PublishIn,
     RestoreIn,
     UsableAgent,
@@ -23,6 +25,20 @@ Manage = require("agent:manage")
 @router.get("/usable", response_model=ApiResponse[list[UsableAgent]])
 async def usable(ctx: Ctx, db: Db):
     return ok(await access.list_usable(db, ctx))
+
+
+@router.get("/resource-options", response_model=ApiResponse[dict], dependencies=[Manage])
+async def resource_options(
+    ctx: Ctx,
+    db: Db,
+    agent_id: uuid.UUID | None = None,
+    team_id: uuid.UUID | None = None,
+    runtime_type: str | None = None,
+    share_team_ids: Annotated[list[uuid.UUID] | None, Query()] = None,
+):
+    """工作台的资源选择器：模型、工具、Skill 现在能不能给这个 Agent 用，为什么。已有 Agent 用服务端记录的归属团队。"""
+    return ok(await resources.options(db, ctx, agent_id=agent_id, team_id=team_id, runtime_type=runtime_type,
+                                      share_team_ids=share_team_ids))  # fmt: skip
 
 
 @router.get("", response_model=ApiResponse[Page[AgentOut]], dependencies=[Manage])
@@ -57,6 +73,12 @@ async def delete(agent_id: uuid.UUID, ctx: Ctx, db: Db):
 async def publish(agent_id: uuid.UUID, data: PublishIn, ctx: Ctx, db: Db):
     v = await service.publish(db, ctx, agent_id, data.release_note, data.expected_revision)
     return ok(await service.version_out(db, ctx, v))
+
+
+@router.post("/{agent_id}/copy", response_model=ApiResponse[dict], dependencies=[Manage])
+async def copy(agent_id: uuid.UUID, data: CopyIn, ctx: Ctx, db: Db):
+    """复制成新草稿。dry_run 只预览：模型能不能用、哪些工具和 Skill 目标团队不能用、和原版本不一样的地方。"""
+    return ok(await service.copy(db, ctx, agent_id, data))
 
 
 @router.post("/{agent_id}/disable", response_model=ApiResponse[AgentOut], dependencies=[Manage])

@@ -117,3 +117,26 @@ async def unusable(db: AsyncSession, team_id: uuid.UUID, ids: set[uuid.UUID]) ->
 async def ensure_usable(db: AsyncSession, team_id: uuid.UUID, ids: set[uuid.UUID]) -> None:
     if await unusable(db, team_id, ids):
         raise BadRequest("包含未启用或未授权给该团队的 Skill")
+
+
+async def overview(
+    db: AsyncSession, owner_team: uuid.UUID, visible_teams: set[uuid.UUID] | None, include: set[uuid.UUID]
+) -> list[dict]:
+    """Agent 工作台的 Skill 选择器用。规则和工具的一样：visible_teams 为 None 表示能看全部。只读。"""
+    stmt = select(SkillDefinition).order_by(SkillDefinition.name)
+    if visible_teams is not None:
+        stmt = stmt.where(or_(SkillDefinition.id.in_(include), *[usable_by(t) for t in visible_teams]))
+    rows = list(await db.scalars(stmt))
+    ok_ids = set(
+        await db.scalars(
+            select(SkillDefinition.id).where(SkillDefinition.id.in_([s.id for s in rows]), usable_by(owner_team))
+        )
+    )
+    out = []
+    for s in rows:
+        reason = None
+        if s.id not in ok_ids:
+            reason = "Skill 已停用" if s.status != "enabled" else "没授权给归属团队，请 Skill 管理员授权"
+        out.append({"id": str(s.id), "name": s.name, "description": s.description, "usable": reason is None,
+                    "reason": reason})  # fmt: skip
+    return out

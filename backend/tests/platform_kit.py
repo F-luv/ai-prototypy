@@ -91,8 +91,23 @@ async def start(user, agent_id, team_id):
     return (await user.post("/conversations", {"agent_id": agent_id, "team_id": team_id}))["id"]
 
 
+async def debug_body(conv, text=None) -> dict:
+    """发消息、重新执行的请求体。调试会话要和界面一样，带上草稿现在的 revision（2.3.3 起必须带）。"""
+    import uuid
+
+    from app.db.session import get_sessionmaker
+    from app.modules.conversation.models import Conversation
+
+    body = {} if text is None else {"content": text}
+    async with get_sessionmaker()() as s:
+        c = await s.get(Conversation, uuid.UUID(conv))
+        if c is not None and c.is_test:
+            body["expected_revision"] = await revision(str(c.agent_id))
+    return body
+
+
 async def send(user, conv, text):
-    return (await user.post(f"/conversations/{conv}/messages", {"content": text}))["execution"]["id"]
+    return (await user.post(f"/conversations/{conv}/messages", await debug_body(conv, text)))["execution"]["id"]
 
 
 async def stream(user, eid, until=None, timeout=60):

@@ -13,6 +13,8 @@ class ExecutionOut(Schema):
     agent_name: str = ""
     agent_version_id: uuid.UUID
     agent_version_no: int = 0
+    # 调试执行实际用的草稿 revision（普通会话为空）
+    draft_revision: int | None = None
     runtime_type: str
     model_id: uuid.UUID
     model_name: str = ""

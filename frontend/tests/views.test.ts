@@ -11,8 +11,14 @@ import router from '@/router'
 import { useAuth } from '@/stores/auth'
 import { useChat } from '@/stores/chat'
 import { newRun } from '@/stores/run'
-import type { Deployment, Me, Provider, UsableAgent } from '@/types'
+import type { Agent, Deployment, Me, Provider, RouteChoice, UsableAgent } from '@/types'
+import AgentCreate from '@/views/agents/AgentCreate.vue'
+import AgentPublish from '@/views/agents/AgentPublish.vue'
 import AgentVersions from '@/views/agents/AgentVersions.vue'
+import AgentWorkbench from '@/views/agents/AgentWorkbench.vue'
+import DebugPanel from '@/views/agents/workbench/DebugPanel.vue'
+import ModelPicker from '@/views/agents/workbench/ModelPicker.vue'
+import ParamsEditor from '@/views/agents/workbench/ParamsEditor.vue'
 import Deployments from '@/views/models/Deployments.vue'
 import Providers from '@/views/models/Providers.vue'
 import Teams from '@/views/system/Teams.vue'
@@ -316,5 +322,191 @@ describe('模型中心', () => {
     expect(clear).not.toHaveBeenCalled()
     await click('OK')
     expect(clear).toHaveBeenCalledWith('p')
+  })
+})
+
+describe('Agent 工作台', () => {
+  const agent: Agent = {
+    id: 'a', team_id: 't', team_name: '一队', code: 'calc', name: '计算助手', description: '', status: 'enabled', runtime_type: 'generic',
+    model_route_id: 'r', system_prompt: '原来的', max_turns: 10, permission_policy: 'tool_default', tool_ids: [], skill_ids: [], grant_team_ids: [],
+    current_version_no: 2, updated_at: '2026-01-01T00:00:00Z', archived_at: null, revision: 3, has_unpublished_changes: false, model_changed: false,
+    model_params: {}, variables: [], opening: '',
+  }
+  const support = { temperature: { status: 'unverified', note: '协议允许' }, max_output_tokens: { status: 'unverified', cap: 1000, note: '不能超过 1000' } } as const
+  const route: RouteChoice = {
+    id: 'r', code: 'r', name: '路由甲', is_default: true, deployment_id: 'd', deployment_name: '模型甲', model_name: 'm', provider_name: 'p', runtime_type: 'generic',
+    usable: true, errors: [], warnings: [], key: 'ok', test_state: 'passed', tool_calls: 'verified', params: support as never, bound: true,
+  }
+  const clickText = async (text: string) => {
+    ;[...document.querySelectorAll('button')].reverse().find((b) => b.textContent?.trim() === text)!.click()
+    await flushPromises()
+  }
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    vi.spyOn(api.systemApi, 'teamOptions').mockResolvedValue([])
+    vi.spyOn(api.agentApi, 'resourceOptions').mockResolvedValue({ team: { id: 't', name: '一队' }, runtime_type: 'generic', share_team_ids: [], routes: [route], tools: [], skills: [], can_create_route: false })
+    vi.spyOn(api.chatApi, 'latestTest').mockResolvedValue({ id: 'c', title: '测试', agent_id: 'a', agent_name: '计算助手', team_id: 't', is_test: true, updated_at: '' })
+    vi.spyOn(api.chatApi, 'messages').mockResolvedValue([])
+    vi.spyOn(api.chatApi, 'executions').mockResolvedValue([])
+  })
+
+  it('编辑冲突：保留输入，标出两边都改过的字段，不自动覆盖', async () => {
+    const detail = vi.spyOn(api.agentApi, 'detail').mockResolvedValueOnce(agent).mockResolvedValue({ ...agent, revision: 4, system_prompt: '别人改的' })
+    const update = vi.spyOn(api.agentApi, 'update').mockRejectedValue(new ApiError('草稿已经被别人改过', 'AGENT_EDIT_CONFLICT', 409))
+    const auth = useAuth()
+    auth.loaded = true
+    auth.me = me(['agent:manage', 'agent:use'], { teams: [{ id: 't', name: '一队' }] })
+    await router.push('/agents/a')
+    expect(router.currentRoute.value.name).toBe('agent-workbench')
+    const w = render(AgentWorkbench)
+    await flushPromises()
+    await w.find('.left textarea').setValue('我改的')
+    expect(document.body.textContent).toContain('未保存：系统提示词')
+    await clickText('保存草稿')
+    expect(update.mock.calls[0]![1]).toMatchObject({ system_prompt: '我改的', expected_revision: 3 })
+    expect(document.body.textContent).toContain('草稿已经被别人改过（现在是 rev 4）')
+    expect(document.body.textContent).toContain('你和别人都改了：系统提示词')
+    expect((w.find('.left textarea').element as HTMLTextAreaElement).value).toBe('我改的')
+    await clickText('载入最新并保留我的修改')
+    expect((w.find('.left textarea').element as HTMLTextAreaElement).value).toBe('我改的')
+    expect(document.body.textContent).toContain('草稿 rev 4')
+    expect(w.find('.conflict').exists()).toBe(true)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(detail).toHaveBeenCalledTimes(2)
+    w.unmount()
+  })
+
+  it('调试有未保存的修改：按钮写着“保存并发送”，保存成功才发送，并带上新的 revision', async () => {
+    const send = vi.spyOn(api.chatApi, 'send').mockResolvedValue({ message: { id: 'm', seq: 1, role: 'user', content: '你好', execution_id: null, created_at: '' }, execution: { id: 'e', conversation_id: 'c', status: 'QUEUED' } } as never)
+    vi.spyOn(api.executionApi, 'events').mockResolvedValue([])
+    const save = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(7)
+    const w = render(DebugPanel, { props: { agent, dirty: true, save } })
+    await flushPromises()
+    expect(document.body.textContent).toContain('发送时会先保存')
+    const box = w.find('footer textarea')
+    await box.setValue('你好')
+    await clickText('保存并发送')
+    expect(send).not.toHaveBeenCalled()
+    expect((box.element as HTMLTextAreaElement).value).toBe('你好')
+    await clickText('保存并发送')
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenCalledWith('c', '你好', 7)
+    useChat().leave()
+    w.unmount()
+  })
+
+  it('发布并同时启用：发布成功、启用失败时如实说明，仍是停用', async () => {
+    vi.spyOn(api.agentApi, 'check').mockResolvedValue({ draft: { ok: true, errors: [], warnings: [] }, current: null })
+    vi.spyOn(api.agentApi, 'diff').mockResolvedValue({ base: 'v1', target: '草稿', changes: [{ field: 'system_prompt', label: '系统提示词', before: 'a', after: 'b' }] })
+    const publish = vi.spyOn(api.agentApi, 'publish').mockResolvedValue({ version_no: 2 } as never)
+    vi.spyOn(api.agentApi, 'enable').mockRejectedValue(new ApiError('不能启用：模型还没有配置 API Key', 'AGENT_CHECK_FAILED', 400))
+    const w = render(AgentPublish as never, { props: { modelValue: null } })
+    await w.setProps({ modelValue: { ...agent, status: 'disabled' } } as never)
+    await flushPromises()
+    expect(document.body.textContent).toContain('和线上版本相比改了：系统提示词')
+    const box = [...document.querySelectorAll('label.el-checkbox')].find((l) => l.textContent?.includes('发布后同时启用'))!
+    expect(box.classList.contains('is-checked')).toBe(false)
+    ;(box as HTMLElement).click()
+    await flushPromises()
+    await clickText('发布并启用')
+    expect(publish).toHaveBeenCalledWith('a', '', 3)
+    expect(document.body.textContent).toContain('已发布 v2，但启用失败：不能启用：模型还没有配置 API Key。Agent 仍是停用状态')
+    w.unmount()
+  })
+
+  it('新建时换运行时：先清掉原来的模型，新列表回来前不能创建，过时的回应不用', async () => {
+    const auth = useAuth()
+    auth.me = me(['agent:manage', 'system:admin'], { teams: [{ id: 't', name: '一队' }] })
+    vi.spyOn(api.systemApi, 'teamOptions').mockResolvedValue([{ id: 't', name: '一队' }])
+    const claude: RouteChoice = { ...route, id: 'rc', deployment_name: 'Claude 主力', runtime_type: 'claude' }
+    let release: (v: unknown) => void = () => {}
+    vi.spyOn(api.agentApi, 'resourceOptions')
+      .mockResolvedValueOnce({ team: { id: 't', name: '一队' }, runtime_type: 'generic', share_team_ids: [], routes: [route], tools: [], skills: [], can_create_route: false })
+      .mockImplementationOnce(() => new Promise((r) => { release = r }) as never)
+    const create = vi.spyOn(api.agentApi, 'create')
+    const w = render(AgentCreate as never, { props: { modelValue: false } })
+    await w.setProps({ modelValue: true } as never)
+    await flushPromises()
+    const button = () => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '创建并进入工作台')!
+    expect(button().disabled).toBe(false)
+    ;([...document.querySelectorAll('label.el-radio')].find((l) => l.textContent?.includes('Claude Runtime')) as HTMLElement).click()
+    await flushPromises()
+    expect(button().disabled).toBe(true)
+    button().click()
+    await flushPromises()
+    expect(create).not.toHaveBeenCalled()
+    release({ team: { id: 't', name: '一队' }, runtime_type: 'claude', share_team_ids: [], routes: [claude], tools: [], skills: [], can_create_route: false })
+    await flushPromises()
+    expect(button().disabled).toBe(false)
+    expect(document.body.textContent).toContain('Claude 主力')
+    w.unmount()
+  })
+
+  it('模型选择：先看模型名；不能用的灰掉并说明原因和怎么办', async () => {
+    const bad: RouteChoice = { ...route, id: 'r2', usable: false, bound: true, errors: [{ code: 'MODEL_NOT_GRANTED', message: '没授权给归属团队“一队”', hint: '请模型管理员授权给这个团队' }] }
+    render(ModelPicker, { props: { modelValue: 'r2', routes: [route, bad], needsTools: true, canCreateRoute: false } })
+    await flushPromises()
+    expect(document.body.textContent).toContain('没授权给归属团队“一队”')
+    expect(document.body.textContent).toContain('请模型管理员授权给这个团队')
+    expect(document.body.textContent).not.toContain('新建路由')
+  })
+
+  it('模型参数：不支持的不能填，协议允许的标成未验证，最大输出写明上限', async () => {
+    render(ParamsEditor, { props: { modelValue: {}, support: { ...support, temperature: { status: 'unsupported', note: 'Claude Runtime 不支持设置 Temperature' } } } })
+    await flushPromises()
+    expect(document.body.textContent).toContain('Claude Runtime 不支持设置 Temperature')
+    expect((document.querySelector('.el-input-number input') as HTMLInputElement).disabled).toBe(true)
+    document.body.innerHTML = ''
+    render(ParamsEditor, { props: { modelValue: {}, support } })
+    await flushPromises()
+    expect(document.body.textContent).toContain('（未验证）')
+    expect(document.body.textContent).toContain('不能超过 1000')
+  })
+
+  it('普通用户：新会话先填输入变量；开场白只显示，不当成消息', async () => {
+    const chat = useChat()
+    chat.agents = [{ id: 'a', name: '客服', description: '', runtime_type: 'generic', version_no: 1, model_name: 'm', tool_names: [], team_ids: ['t'],
+      variables: [{ name: 'city', label: '城市', type: 'text', required: true, default: null, options: [], max_length: 20, description: '' }], opening: '您好，请问要咨询什么？' }]
+    chat.agentId = 'a'
+    render(ChatPanel)
+    await flushPromises()
+    expect(document.body.textContent).toContain('您好，请问要咨询什么？')
+    expect(document.body.textContent).toContain('不发给模型')
+    expect(document.body.textContent).toContain('城市')
+    expect(chat.messages).toEqual([])
+  })
+})
+
+describe('收回模型授权', () => {
+  const deployment = {
+    id: 'd', provider_id: 'p', provider_name: '供应商甲', provider_type: 'deepseek', api_protocol: 'openai_chat', runtime_type: 'generic', name: '模型甲', model_name: 'm',
+    model_type: 'chat', capabilities: ['tools'], status: 'enabled', max_output_tokens: null, temperature: null, timeout_seconds: null, scope: 'team', team_ids: ['t'],
+    test_state: 'passed', verified_capabilities: {}, last_test_at: null, last_test_ok: null, last_test_message: null, last_test_code: null, last_test_latency_ms: null,
+  } as Deployment
+  const click = async (text: string) => {
+    ;[...document.querySelectorAll('button')].reverse().find((b) => b.textContent?.trim() === text)!.click()
+    await flushPromises()
+  }
+  it('只是提示会影响哪些 Agent：可以先不改，也可以一键仍然收回', async () => {
+    document.body.innerHTML = ''
+    vi.spyOn(api.modelApi, 'providers').mockResolvedValue({ items: [], total: 0, page: 1, size: 20 })
+    vi.spyOn(api.systemApi, 'teamOptions').mockResolvedValue([{ id: 't', name: '一队' }])
+    vi.spyOn(api.modelApi, 'deployments').mockResolvedValue({ items: [deployment], total: 1, page: 1, size: 20 })
+    const users = vi.spyOn(api.modelApi, 'deploymentUsers').mockResolvedValue({ agents: [{ id: 'a', code: 'a', name: '客服助手' }], others: false })
+    const update = vi.spyOn(api.modelApi, 'updateDeployment').mockResolvedValue(null)
+    render(Deployments)
+    await flushPromises()
+    await click('编辑')
+    ;(document.querySelector('.el-dialog .el-tag__close') as HTMLElement).click()
+    await flushPromises()
+    await click('保存')
+    expect(users).toHaveBeenCalledWith('d', [])
+    expect(document.body.textContent).toContain('收回授权后，这些 Agent 会马上用不了这个模型')
+    expect(document.body.textContent).toContain('客服助手')
+    await click('先不改')
+    expect(update).not.toHaveBeenCalled()
+    await click('保存')
+    await click('仍然收回')
+    expect(update).toHaveBeenCalledTimes(1)
   })
 })

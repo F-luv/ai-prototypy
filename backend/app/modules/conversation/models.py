@@ -1,6 +1,7 @@
 import uuid
+from typing import Any
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import AuditedMixin, Base, IdMixin
@@ -15,6 +16,8 @@ class Conversation(AuditedMixin, Base):
     team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sys_team.id"))
     is_test: Mapped[bool] = mapped_column(default=False)
     status: Mapped[str] = mapped_column(String(20), default="active")
+    # 会话开始时填的输入变量值，整个会话固定；要改就新建会话。只有本人能看
+    variables: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
 
 
 class Message(IdMixin, Base):

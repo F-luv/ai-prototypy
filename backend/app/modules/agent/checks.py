@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequest
-from app.modules.agent import versions
+from app.modules.agent import variables, versions
 from app.modules.agent.models import (
     AgentDefinition,
     AgentGrant,
@@ -70,6 +70,8 @@ class Target:
     permission_policy: str
     # 已发布版本：锁定的模型和指纹。草稿为 None，看路由
     pin: AgentVersionModel | None = None
+    # Agent 级模型参数（只含设置了的）
+    model_params: tuple[tuple[str, object], ...] = ()
 
 
 async def team_list(db: AsyncSession, viewer: AccessContext, team_ids: set[uuid.UUID]) -> str:
@@ -92,7 +94,8 @@ async def draft_target(db: AsyncSession, a: AgentDefinition) -> Target:
     route = await db.scalar(select(AgentModelBinding.model_route_id).where(AgentModelBinding.agent_id == a.id))
     tools = frozenset(await ids(AgentToolBinding.tool_id, AgentToolBinding.agent_id == a.id))
     skill_ids = frozenset(await ids(AgentSkillBinding.skill_id, AgentSkillBinding.agent_id == a.id))
-    return Target(a.team_id, a.runtime_type, route, tools, skill_ids, a.permission_policy)
+    params = tuple(sorted((a.model_params or {}).items()))
+    return Target(a.team_id, a.runtime_type, route, tools, skill_ids, a.permission_policy, model_params=params)
 
 
 def version_target(a: AgentDefinition, v: AgentVersion, pin: AgentVersionModel | None) -> Target:
@@ -104,6 +107,7 @@ def version_target(a: AgentDefinition, v: AgentVersion, pin: AgentVersionModel |
         frozenset(uuid.UUID(s["skill_id"]) for s in v.skills),
         v.permission_policy,
         pin,
+        tuple(sorted((v.model_params or {}).items())),
     )
 
 
@@ -138,6 +142,7 @@ async def inspect(db: AsyncSession, viewer: AccessContext, a: AgentDefinition, t
         r.error("MODEL_NOT_GRANTED", f"这些团队没有模型授权：{await team_list(db, viewer, missing)}")
     _check_key(r, m, need_key)
     _check_capabilities(r, m, t)
+    await _check_params(db, r, t)
     if bad := await capability.unusable(db, t.team_id, set(t.tool_ids)):
         names = await capability.names(db, bad)
         listed = "、".join(sorted(names.values())) or f"{len(bad)} 个已删除的工具"
@@ -167,6 +172,22 @@ def _check_key(r: Report, m: models.RouteHealth, need_key: bool) -> None:
         r.warn("MODEL_TEST", hint[m.test_state])
 
 
+async def _check_params(db: AsyncSession, r: Report, t: Target) -> None:
+    """Agent 级参数：已发布版本按锁定的模型配置查，草稿按路由现在指向的模型查。"""
+    params = dict(t.model_params)
+    if not params:
+        return
+    if t.pin is not None:
+        support = models.params.support_of_config(t.pin.config)
+    else:
+        support = await models.route_param_support(db, t.route_id)
+    errors, warnings = models.params.problems(support, params)
+    for code, message in errors:
+        r.error(code, message)
+    for code, message in warnings:
+        r.warn(code, message)
+
+
 def _check_capabilities(r: Report, m: models.RouteHealth, t: Target) -> None:
     if not t.tool_ids:
         return
@@ -180,7 +201,10 @@ def _check_capabilities(r: Report, m: models.RouteHealth, t: Target) -> None:
 
 
 async def check_draft(db: AsyncSession, viewer: AccessContext, a: AgentDefinition, *, need_key: bool) -> Report:
-    return await inspect(db, viewer, a, await draft_target(db, a), need_key=need_key)
+    r = await inspect(db, viewer, a, await draft_target(db, a), need_key=need_key)
+    if names := variables.unused(list(a.variables or []), a.system_prompt):
+        r.warn("VARIABLE_UNUSED", f"定义了但系统提示词里没用到的变量：{'、'.join(names)}")
+    return r
 
 
 async def check_current(db: AsyncSession, viewer: AccessContext, a: AgentDefinition) -> Report | None:

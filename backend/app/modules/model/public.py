@@ -8,13 +8,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequest
-from app.modules.model import service
+from app.modules.model import params, service
 from app.modules.model.models import ModelDeployment, ModelRoute
 from app.modules.model.protocols import runtime_for
 from app.modules.model.service import (
     Pin,
     ResolvedModel,
     RouteHealth,
+    RouteOption,
     check_pinned,
     lock_deployment,
     lock_route,
@@ -24,13 +25,18 @@ from app.modules.model.service import (
     pinned_health,
     resolve_pinned,
     route_health,
+    route_options,
 )
 
 __all__ = [
     "ModelInfo",
+    "params",
+    "route_param_support",
     "Pin",
     "ResolvedModel",
     "RouteHealth",
+    "RouteOption",
+    "route_options",
     "check_pinned",
     "info_of_route",
     "lock_deployment",
@@ -77,6 +83,12 @@ async def info_of_route(db: AsyncSession, route_id: uuid.UUID) -> ModelInfo:
         all(x.status == "enabled" for x in (r, d, p)),
         d.scope,
     )
+
+
+async def route_param_support(db: AsyncSession, route_id: uuid.UUID) -> params.ParamSupport:
+    """路由现在指向的模型能接受哪些 Agent 级参数。"""
+    _, d, p = await service.load_route(db, route_id)
+    return params.support(p.api_protocol, d.model_type, d.max_output_tokens)
 
 
 async def require_granted(db: AsyncSession, route_id: uuid.UUID, team_id: uuid.UUID) -> None:

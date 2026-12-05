@@ -47,6 +47,8 @@ class Env:
             ["git", "ls-files", "-co", "--exclude-standard"], cwd=REPO, capture_output=True, text=True
         )
         for f in files.stdout.split():
+            if not (REPO / f).exists():
+                continue  # 工作区里删掉、还没提交的文件：按工作区的样子复制
             for d in (self.a, self.b):
                 (d / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO / f, d / f)
@@ -182,7 +184,7 @@ def test_01_first_start_without_project_images(env):
     assert not [x for x in env.images() if env.tag in x]
     out = env.ok(env.a, "up")
     assert "已启动" in out and "pull access denied" not in out
-    assert env.db("select version_num from alembic_version") == "0008"
+    assert env.db("select version_num from alembic_version") == "0009"
     assert env.db("select count(*) from agent_version") == "2"
     assert oct(env.file().stat().st_mode)[-3:] == "600"
     call = env.login()

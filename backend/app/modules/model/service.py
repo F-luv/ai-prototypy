@@ -780,3 +780,78 @@ async def resolve_for_runtime(db: AsyncSession, deployment_id: uuid.UUID, team_i
         raise BadRequest("模型已停用", code="MODEL_DISABLED")
     await require_granted(db, deployment_id, team_id)
     return _resolve(d, p, ciphertext)
+
+
+# ---- 给 Agent 工作台的模型选择器用 ----
+
+
+@dataclass(frozen=True)
+class RouteOption:
+    """一条路由和它现在指向的模型。地址只在调用方确认有模型管理权限后才给出去。"""
+
+    route_id: uuid.UUID
+    code: str
+    name: str
+    is_default: bool
+    deployment_name: str
+    model_name: str
+    model_type: str
+    provider_name: str
+    provider_type: str
+    base_url: str
+    health: RouteHealth
+    max_output_tokens: int | None
+    api_protocol: str
+
+
+async def route_options(
+    db: AsyncSession, visible_teams: set[uuid.UUID] | None, include: set[uuid.UUID]
+) -> list[RouteOption]:
+    """visible_teams 为 None 表示能看全部路由（模型管理员）；否则只列启用的、这些团队里至少一个有授权的路由，
+    另外加上 include（Agent 已经绑定的路由，要说明它为什么不能用）。不改任何东西。"""
+    stmt = select(ModelRoute).order_by(ModelRoute.is_default.desc(), ModelRoute.name)
+    if visible_teams is not None:
+        granted = select(ModelGrant.deployment_id).where(ModelGrant.team_id.in_(visible_teams))
+        stmt = stmt.join(ModelDeployment, ModelDeployment.id == ModelRoute.deployment_id).where(
+            or_(
+                ModelRoute.id.in_(include),
+                (ModelRoute.status == "enabled")
+                & or_(ModelDeployment.scope == "global", ModelDeployment.id.in_(granted)),
+            )
+        )
+    out = []
+    for r in await db.scalars(stmt):
+        d, p, ciphertext = await _load(db, r.deployment_id)
+        out.append(
+            RouteOption(
+                r.id,
+                r.code,
+                r.name,
+                r.is_default,
+                d.name,
+                d.model_name,
+                d.model_type,
+                p.name,
+                p.provider_type,
+                p.base_url,
+                _health(d, p, ciphertext, r.status == "enabled"),
+                d.max_output_tokens,
+                p.api_protocol,
+            )  # fmt: skip
+        )
+    return out
+
+
+async def deployment_users(
+    db: AsyncSession, ctx: AccessContext, deployment_id: uuid.UUID, keep_team_ids: set[uuid.UUID]
+) -> dict[str, Any]:
+    """收回授权前的提示：只留下 keep_team_ids 这些团队的授权后，哪些 Agent 会用不了这个模型。只读，不拦操作。
+    只列出调用者能管理的 Agent，其他的只说“还有看不到的”，不给名字和数量。"""
+    await _get(db, ModelDeployment, deployment_id, "模型")
+    routes = set(await db.scalars(select(ModelRoute.id).where(ModelRoute.deployment_id == deployment_id)))
+    users = await agents.users_of_deployment(db, deployment_id, routes, keep_team_ids)
+    seen = [u for u in users if agents.manages(ctx, u.team_id)]
+    return {
+        "agents": [{"id": str(u.id), "code": u.code, "name": u.name} for u in seen],
+        "others": len(seen) < len(users),
+    }

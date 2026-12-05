@@ -1,6 +1,7 @@
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from app.api.deps import Ctx, Db, PageNo, PageSize, require
 from app.core.errors import Forbidden
@@ -82,6 +83,14 @@ async def create_deployment(data: DeploymentIn, ctx: Ctx, db: Db):
 async def update_deployment(deployment_id: uuid.UUID, data: DeploymentUpdate, ctx: Ctx, db: Db):
     """改模型名、类型、温度、最大输出长度会影响锁定了旧配置的 Agent 版本时，先返回 409 要求确认。"""
     return ok(await service.update_deployment(db, ctx, deployment_id, data))
+
+
+@router.get("/deployments/{deployment_id}/users", response_model=ApiResponse[dict], dependencies=[Manage])
+async def deployment_users(
+    deployment_id: uuid.UUID, ctx: Ctx, db: Db, keep_team_ids: Annotated[list[uuid.UUID] | None, Query()] = None
+):
+    """收回授权前的提示：只给 keep_team_ids 留授权后，哪些 Agent 会用不了这个模型。只读，不挡收回操作。"""
+    return ok(await service.deployment_users(db, ctx, deployment_id, set(keep_team_ids or [])))
 
 
 @router.get("/deployments/{deployment_id}/impact", response_model=ApiResponse[dict], dependencies=[Manage])

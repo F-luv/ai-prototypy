@@ -12,7 +12,7 @@ from sqlalchemy import func, select, update
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.session import get_sessionmaker
-from app.modules.agent import access
+from app.modules.agent import access, variables
 from app.modules.agent.models import AgentDefinition, AgentVersion, AgentVersionModel
 from app.modules.agent.versions import required_capabilities
 from app.modules.capability.approval import UserApproval
@@ -40,8 +40,9 @@ class _Outcome:
     session_id: str | None = None
 
 
-def compose_prompt(version: AgentVersion) -> str:
-    parts = [version.system_prompt]
+def compose_prompt(version: AgentVersion, values: dict | None = None) -> str:
+    """系统提示词：先按会话固定的值替换输入变量（一次性字面替换），再拼上 Skill。开场白不进模型。"""
+    parts = [variables.render(version.system_prompt, list(version.variables or []), values or {})]
     parts += [f"# 技能：{s['name']}\n{s['instructions']}" for s in version.skills]
     return "\n\n".join(p for p in parts if p)
 
@@ -49,7 +50,8 @@ def compose_prompt(version: AgentVersion) -> str:
 async def load_history(db, execution: Execution, pin: AgentVersionModel) -> tuple[list[Turn], str, str | None]:
     """返回（历史、本次输入、可恢复的 SDK 会话）。
 
-    只有上一轮和这一轮的 Agent 版本、模型、行为指纹都一样，才接着上一轮的 SDK 会话；
+    只有上一轮和这一轮是同一个会话、同一个用户，Agent 版本、模型、行为指纹都一样，才接着上一轮的 SDK 会话；
+    同一个版本意味着 Agent 参数、变量定义也一样；变量值整个会话固定。
     否则返回空，Runtime 用平台保存的历史新开会话，用的是这一轮版本自己的提示词、工具和模型。
     上一轮没记指纹（升级前的执行）不算兼容。调试每次发送都是新版本，所以不会接着旧会话。"""
     msg = await db.get(Message, execution.user_message_id)
@@ -70,6 +72,8 @@ async def load_history(db, execution: Execution, pin: AgentVersionModel) -> tupl
         same = (
             prev is not None
             and prev.status == states.COMPLETED
+            and prev.conversation_id == execution.conversation_id
+            and prev.user_id == execution.user_id
             and execution.runtime_type == prev.runtime_type == "claude"
             and prev.agent_version_id == execution.agent_version_id
             and prev.model_id == execution.model_id == pin.deployment_id
@@ -220,12 +224,24 @@ class ExecutionRunner:
             pin = await db.get(AgentVersionModel, version.id)
             if pin is None or pin.deployment_id != e.model_id:
                 raise AppError("任务的模型和版本锁定的不一致，不能执行", code="MODEL_CHANGED")
+            # 会话固定的变量值要符合这个版本的定义：排队期间 Agent 可能重新发布了
+            if problem := variables.incompatibility(list(version.variables or []), dict(conv.variables or {}),
+                                                    version.system_prompt):  # fmt: skip
+                raise AppError(f"{problem}。请新建会话", code="AGENT_VARIABLES_CHANGED")
+            # Agent 级参数按锁定的模型配置再查一次，不支持就不调用模型
+            agent_params = dict(version.model_params or {})
+            errors, _ = models.params.problems(models.params.support_of_config(pin.config), agent_params)
+            if errors:
+                raise AppError(errors[0][1], code=errors[0][0])
             history, user_input, resume = await load_history(db, e, pin)
             # 检查（启用、授权、指纹、能力）和真正请求用的是同一份读出的配置
             model = await models.resolve_pinned(
                 db, pin.deployment_id, pin.fingerprint, e.team_id,
                 required_capabilities(version.tools, version.permission_policy),
             )  # fmt: skip
+            # Agent 设置了的参数覆盖模型的，没设置的沿用模型的。Runtime 的接口不变
+            model = models.params.apply(model, agent_params)
+            prompt = compose_prompt(version, dict(conv.variables or {}))
             # 记下实际用的配置：进指纹的字段通过版本的锁定记录查；超时不进指纹，单独记
             await db.execute(
                 update(Execution)
@@ -239,7 +255,7 @@ class ExecutionRunner:
             execution_id=e.id,
             conversation_id=e.conversation_id,
             model=model,
-            system_prompt=compose_prompt(version),
+            system_prompt=prompt,
             history=history,
             user_input=user_input,
             max_turns=version.max_turns,

@@ -48,6 +48,10 @@ class AgentDefinition(AuditedMixin, Base):
     archived_by: Mapped[uuid.UUID | None] = mapped_column()
     # 草稿每改一次、每发布一次都加 1。保存和发布要带上看到的 revision，对不上说明别人改过
     revision: Mapped[int] = mapped_column(default=0, server_default="0")
+    # 2.3.3：Agent 级模型参数（只存设置了的，空表示沿用模型配置）、输入变量定义、开场白（只显示，不发给模型）
+    model_params: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    variables: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    opening: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 class AgentVersion(IdMixin, Base):
@@ -62,6 +66,14 @@ class AgentVersion(IdMixin, Base):
             unique=True,
             postgresql_where=text("kind = 'published'"),
         ),
+        Index(
+            "uq_agent_version_test_config",
+            "agent_id",
+            "hash_version",
+            "config_hash",
+            unique=True,
+            postgresql_where=text("kind = 'test' AND config_hash IS NOT NULL"),
+        ),
     )
     agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agent_definition.id"), index=True)
     kind: Mapped[str] = mapped_column(String(20), default="published")
@@ -75,6 +87,14 @@ class AgentVersion(IdMixin, Base):
     skills: Mapped[list[Any]] = mapped_column()
     release_note: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[uuid.UUID | None] = mapped_column()
+    model_params: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    variables: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    opening: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 调试版本的有效配置摘要和算法版本：同一份有效配置复用同一个调试版本。升级前的版本是空的，不复用
+    config_hash: Mapped[str | None] = mapped_column(String(64))
+    hash_version: Mapped[int | None] = mapped_column()
+    # 这个版本是从哪个草稿 revision 生成的。只表示来源：复用调试版本时，实际用的 revision 记在执行记录上
+    source_revision: Mapped[int | None] = mapped_column()
 
 
 class AgentVersionModel(Base):

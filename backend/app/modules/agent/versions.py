@@ -1,7 +1,8 @@
 """版本治理：锁定模型的记录、版本详情、比较、恢复。
 
 “有效配置”指真正影响 Agent 行为的东西：提示词、最大轮数、权限策略、运行时、绑定的工具和它们的说明与参数格式、
-Skill 和它的版本、模型（草稿看路由现在指向的模型和它的行为指纹，版本看锁定的模型）。
+Skill 和它的版本、模型（草稿看路由现在指向的模型和它的行为指纹，版本看锁定的模型）、Agent 级模型参数、
+输入变量定义、开场白。后三项旧版本是空的，和没设置的草稿一样，不会凭空出现“有未发布的修改”。
 比较、“有没有未发布的修改”、恢复预览都按有效配置算，所以路由换了模型、草稿文字没变，也算有改动，可以重新发布。
 """
 
@@ -37,6 +38,9 @@ LABELS = {
     "tools": "工具",
     "skills": "Skill",
     "model": "模型",
+    "model_params": "模型参数",
+    "variables": "输入变量",
+    "opening": "开场白",
 }
 
 
@@ -146,6 +150,9 @@ async def draft_view(db: AsyncSession, a: AgentDefinition) -> dict[str, Any]:
         "tools": await _draft_tools(db, a.id),
         "skills": await _draft_skills(db, a.id),
         "model": model,
+        "model_params": dict(a.model_params or {}),
+        "variables": list(a.variables or []),
+        "opening": a.opening or "",
     }
 
 
@@ -170,6 +177,9 @@ async def version_view(db: AsyncSession, v: AgentVersion) -> dict[str, Any]:
         },  # fmt: skip
         "skills": {s["skill_id"]: {"name": s["name"], "version_no": s["version_no"]} for s in v.skills},
         "model": model,
+        "model_params": dict(v.model_params or {}),
+        "variables": list(v.variables or []),
+        "opening": v.opening or "",
     }
 
 
@@ -181,6 +191,11 @@ def _show(field: str, value: Any) -> Any:
         return sorted(f"{x['name']} v{x['version_no']}" for x in value.values())
     if field == "model":
         return f"{value['name']}（{value['model_name']}）" if value and value.get("deployment_id") else "查不到模型"
+    if field == "model_params":
+        names = {"temperature": "Temperature", "max_output_tokens": "最大输出"}
+        return "、".join(f"{names[k]} {v}" for k, v in sorted(value.items())) or "沿用模型的设置"
+    if field == "variables":
+        return [f"{d['label']}（{{{{{d['name']}}}}}）" for d in value]
     return value
 
 
@@ -318,16 +333,21 @@ async def restore_plan(db: AsyncSession, ctx: AccessContext, a: AgentDefinition,
         # 检查结论写进清单，跟着清单进摘要；只看结论（密钥有没有、能不能解开），不看密钥内容和测试新旧，
         # 所以正常换密钥不让预览过期
         after = checks.Target(a.team_id, v.runtime_type, v.model_route_id, frozenset(alive),
-                              frozenset(rows), v.permission_policy)  # fmt: skip
+                              frozenset(rows), v.permission_policy,
+                              model_params=tuple(sorted((v.model_params or {}).items())))  # fmt: skip
         report = await checks.inspect(db, ctx, a, after, need_key=a.status == "enabled")
         for e in report.errors:
             if e["code"] not in ("TOOL_UNUSABLE", "SKILL_UNUSABLE"):
                 kind = "team" if e["code"] == "TEAM_DISABLED" else "model"
+                if e["code"].startswith("AGENT_PARAM"):
+                    kind = "params"
                 items.append(_item(kind, "unusable", name, f"{e['message']}，发布时会被拦下"))
         for w in report.warnings:
             if w["code"] == "MODEL_NO_CREDENTIAL":
                 items.append(_item("model", "warn", name, w["message"]))
 
+    if old["model_params"] or old["variables"] or old["opening"]:
+        items.append(_item("settings", "ok", "模型参数、输入变量、开场白", "按这个版本的内容恢复"))
     items.append(_item("grants", "kept", "共享团队", "版本里不记共享团队，保持草稿现在的设置"))
     return {
         "version_no": v.version_no,

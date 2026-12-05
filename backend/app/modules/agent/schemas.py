@@ -2,13 +2,40 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.core.response import InputSchema, Schema
 
 RuntimeType = Literal["claude", "generic"]
 # tool_default 按工具自己的策略；confirm_all 每次都要人工确认；no_tools 禁用全部工具
 PermissionPolicy = Literal["tool_default", "confirm_all", "no_tools"]
+
+
+class ModelParams(InputSchema):
+    """Agent 级模型参数。不设置就沿用模型中心的配置，不额外发送。"""
+
+    temperature: float | None = Field(None, ge=0, le=2)
+    max_output_tokens: int | None = Field(None, ge=16, le=200_000)
+
+
+class VariableDef(InputSchema):
+    """输入变量：只用在系统提示词里的非敏感业务数据。不能放密码、密钥。"""
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
+    label: str = Field("", max_length=50)
+    type: Literal["text", "enum"] = "text"
+    required: bool = False
+    default: str | None = Field(None, max_length=2000)
+    options: list[str] = Field([], max_length=50)
+    max_length: int | None = Field(None, ge=1, le=2000)
+    description: str = Field("", max_length=200)
+
+    @field_validator("options")
+    @classmethod
+    def _options(cls, v: list[str]) -> list[str]:
+        if any(not (1 <= len(x) <= 100) for x in v):
+            raise ValueError("每个选项 1 到 100 个字")
+        return v
 
 
 class AgentConfig(InputSchema):
@@ -22,6 +49,10 @@ class AgentConfig(InputSchema):
     tool_ids: list[uuid.UUID] = Field([], max_length=100)
     skill_ids: list[uuid.UUID] = Field([], max_length=20)
     grant_team_ids: list[uuid.UUID] = []
+    # 2.3.3 新增。不传（None）表示保持现在的设置，老版本的页面和接口调用不会把它们清空
+    model_params: ModelParams | None = None
+    variables: list[VariableDef] | None = Field(None, max_length=20)
+    opening: str | None = Field(None, max_length=2000)
 
 
 class AgentUpdate(AgentConfig):
@@ -32,6 +63,21 @@ class AgentUpdate(AgentConfig):
 class AgentIn(AgentConfig):
     code: str = Field(pattern=r"^[a-z0-9][a-z0-9_\-]{1,49}$")
     team_id: uuid.UUID
+
+
+class CopyIn(InputSchema):
+    """复制成新草稿。source 取 draft（复制草稿）或已发布版本的编号。"""
+
+    code: str = Field(pattern=r"^[a-z0-9][a-z0-9_\-]{1,49}$")
+    name: str = Field(min_length=1, max_length=100)
+    team_id: uuid.UUID
+    source: str = "draft"
+    # 原来的模型对目标团队不能用时，要用户明确选一个；不会自动换成默认模型
+    model_route_id: uuid.UUID | None = None
+    # 用户确认后，去掉目标团队不能用的工具和 Skill
+    drop_unusable: bool = False
+    # 只预览，不创建
+    dry_run: bool = False
 
 
 class PublishIn(InputSchema):
@@ -70,6 +116,9 @@ class AgentOut(Schema):
     tool_ids: list[uuid.UUID] = []
     skill_ids: list[uuid.UUID] = []
     grant_team_ids: list[uuid.UUID] = []
+    model_params: dict[str, Any] = {}
+    variables: list[dict[str, Any]] = []
+    opening: str = ""
 
 
 class VersionOut(Schema):
@@ -87,6 +136,10 @@ class VersionOut(Schema):
     created_by: uuid.UUID | None
     # 锁定的模型。接口地址只给能管理模型的人
     model: dict[str, Any] | None = None
+    model_params: dict[str, Any] = {}
+    variables: list[dict[str, Any]] = []
+    opening: str = ""
+    source_revision: int | None = None
 
 
 class UsableAgent(Schema):
@@ -101,3 +154,6 @@ class UsableAgent(Schema):
     tool_names: list[str]
     # 用户可以以哪些团队的身份使用它
     team_ids: list[uuid.UUID]
+    # 线上版本的输入变量定义和开场白（开场白只在界面显示，不发给模型）
+    variables: list[dict[str, Any]] = []
+    opening: str = ""

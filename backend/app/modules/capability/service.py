@@ -137,3 +137,44 @@ async def list_calls(db: AsyncSession, tool_id: uuid.UUID, page: int, size: int)
     stmt = select(ToolCall).where(ToolCall.tool_id == tool_id).order_by(ToolCall.created_at.desc())
     rows, total = await paginate(db, stmt, page, size)
     return [visibility.tool_call_brief(t) for t in rows], total
+
+
+async def overview(
+    db: AsyncSession, owner_team: uuid.UUID, visible_teams: set[uuid.UUID] | None, include: set[uuid.UUID]
+) -> list[dict]:
+    """Agent 工作台的工具选择器用。visible_teams 为 None 表示能看全部工具（工具管理员）；否则只列这些团队里
+    至少一个能用的工具，另外加上 include（Agent 已绑定的，要说明为什么不能用）。usable 按归属团队判断。只读。"""
+    stmt = (
+        select(ToolDefinition, McpServer)
+        .join(McpServer, McpServer.id == ToolDefinition.server_id)
+        .order_by(McpServer.name, ToolDefinition.tool_name)
+    )
+    if visible_teams is not None:
+        stmt = stmt.where(or_(ToolDefinition.id.in_(include), *[usable_by(t) for t in visible_teams]))
+    rows = (await db.execute(stmt)).all()
+    ok_ids = set(
+        await db.scalars(
+            select(ToolDefinition.id)
+            .join(McpServer, McpServer.id == ToolDefinition.server_id)
+            .where(ToolDefinition.id.in_([t.id for t, _ in rows]), usable_by(owner_team))
+        )
+    )
+    out = []
+    for t, server in rows:
+        if t.id in ok_ids:
+            reason = None
+        elif server.status != "enabled":
+            reason = "MCP 服务已停用"
+        elif not t.enabled:
+            reason = "工具没启用"
+        elif not t.available:
+            reason = "MCP 服务里已经没有这个工具"
+        elif t.permission_policy == "deny":
+            reason = "工具被设为禁止使用"
+        else:
+            reason = "没授权给归属团队，请工具管理员授权"
+        out.append(
+            {"id": str(t.id), "server_name": server.name, "tool_name": t.tool_name, "description": t.description,
+             "permission_policy": t.permission_policy, "usable": reason is None, "reason": reason}
+        )  # fmt: skip
+    return out

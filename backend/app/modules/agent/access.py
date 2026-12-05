@@ -63,6 +63,8 @@ async def list_usable(db: AsyncSession, ctx: AccessContext) -> list[UsableAgent]
             model_name=pins[v.id].config.get("deployment_name", "") if v.id in pins else "",
             tool_names=[t["tool_name"] for t in v.tools],
             team_ids=sorted(mine & await teams_allowed(db, a)),
+            variables=list(v.variables or []),
+            opening=v.opening or "",
         )
         for a, v in rows
     ]

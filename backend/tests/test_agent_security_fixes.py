@@ -7,7 +7,7 @@ import asyncio
 import uuid
 
 import pytest
-from platform_kit import KEY, ask, send, start, wait_done
+from platform_kit import KEY, ask, debug_body, send, start, wait_done
 from sqlalchemy import text
 from test_agent_lifecycle import config_of, deployment, new_model, publish, raw, status_of
 
@@ -110,8 +110,8 @@ async def test_debug_follow_up_checks_permission_again(plat, as_user, revoke):
     else:
         await plat.admin.delete(f"/teams/{plat.team_a}/members/{dev.user_id}")
         expect = 404
-    await dev.post(f"/conversations/{c}/messages", {"content": "再来"}, expect=expect)
-    await dev.post(f"/conversations/{c}/rerun", {}, expect=expect)
+    await dev.post(f"/conversations/{c}/messages", await debug_body(c, "再来"), expect=expect)
+    await dev.post(f"/conversations/{c}/rerun", await debug_body(c), expect=expect)
 
 
 @pytest.mark.parametrize("problem", ["model_grant", "tool_grant"])
@@ -124,7 +124,7 @@ async def test_admin_debug_follows_owning_team_policy(plat, problem):
     else:
         await plat.admin.patch(f"/tools/{plat.tools['add']}", {"team_ids": [plat.team_b]})
     c = (await plat.admin.post("/conversations/test", {"agent_id": a["id"]}))["id"]
-    r = await plat.admin.post(f"/conversations/{c}/messages", {"content": "你好"}, expect=400)
+    r = await plat.admin.post(f"/conversations/{c}/messages", await debug_body(c, "你好"), expect=400)
     want = {"model_grant": "MODEL_NOT_GRANTED", "tool_grant": "TOOL_UNUSABLE"}[problem]
     assert r["code"] == "AGENT_CHECK_FAILED" and want in {e["code"] for e in r["details"]["errors"]}
 
@@ -134,7 +134,7 @@ async def test_debug_needs_a_key(plat):
     _, r = await new_model(plat, "nokey", key=False)
     a = await plat.agent(model_route_id=r["id"])
     c = (await plat.admin.post("/conversations/test", {"agent_id": a["id"]}))["id"]
-    err = await plat.admin.post(f"/conversations/{c}/messages", {"content": "你好"}, expect=400)
+    err = await plat.admin.post(f"/conversations/{c}/messages", await debug_body(c, "你好"), expect=400)
     assert "MODEL_NO_CREDENTIAL" in {e["code"] for e in err["details"]["errors"]}
 
 
@@ -548,6 +548,7 @@ async def test_debug_snapshot_waits_for_agent_change_in_progress(plat, db, chang
     c = (await plat.admin.post("/conversations/test", {"agent_id": a["id"]}))["id"]
     aid = uuid.UUID(a["id"])
     expect = {"draft": 400, "archive": 409, "delete": 404, "publish": 200}[change]
+    body = await debug_body(c, "你好")  # 另一边用 SQL 直接改，不动 revision
     conn = await raw()
     try:
         tx = conn.transaction()
@@ -568,7 +569,7 @@ async def test_debug_snapshot_waits_for_agent_change_in_progress(plat, db, chang
             await conn.execute(
                 "update agent_definition set current_version_id = $1, status = 'disabled' where id = $2", v, aid
             )
-        debug = asyncio.create_task(plat.admin.post(f"/conversations/{c}/messages", {"content": "你好"}, expect=expect))
+        debug = asyncio.create_task(plat.admin.post(f"/conversations/{c}/messages", body, expect=expect))
         await asyncio.sleep(0.5)
         assert not debug.done(), "调试要等另一边结束"
         await tx.commit()
@@ -587,7 +588,7 @@ async def test_two_people_debugging_the_same_agent_do_not_block_each_other(plat,
     dev = await as_user("dev", "agent_developer", plat.team_a, admin=plat.admin)
     a = await plat.agent()
     convs = [(u, (await u.post("/conversations/test", {"agent_id": a["id"]}))["id"]) for u in (plat.admin, dev)]
-    sends = [u.post(f"/conversations/{c}/messages", {"content": "你好"}) for u, c in convs]
+    sends = [u.post(f"/conversations/{c}/messages", await debug_body(c, "你好")) for u, c in convs]
     async with asyncio.timeout(20):
         done = await asyncio.gather(*sends)
     assert all(d["execution"]["status"] == "QUEUED" for d in done)
