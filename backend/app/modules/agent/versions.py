@@ -184,11 +184,19 @@ def _show(field: str, value: Any) -> Any:
     return value
 
 
+def _behavior(field: str, value: Any) -> Any:
+    """比较时只看影响行为的部分。模型按编号和行为指纹比（实际模型名、地址、协议、参数都在指纹里），
+    模型和供应商的显示名不算。工具名会注册给模型、Skill 名会拼进系统提示词，所以照常比较。"""
+    if field == "model" and value:
+        return {"deployment_id": value.get("deployment_id"), "fingerprint": value.get("fingerprint")}
+    return value
+
+
 def compare(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
     """两份有效配置有哪些不同。工具和模型连内容一起比：名字一样、说明或配置变了，也算不同。"""
     out = []
     for field, label in LABELS.items():
-        if old[field] == new[field]:
+        if _behavior(field, old[field]) == _behavior(field, new[field]):
             continue
         item = {"field": field, "label": label, "before": _show(field, old[field]), "after": _show(field, new[field])}
         if item["before"] == item["after"]:
@@ -222,11 +230,16 @@ def _item(kind: str, status: str, name: str, detail: str) -> dict[str, str]:
     return {"kind": kind, "status": status, "name": name, "detail": detail}
 
 
-async def restore_plan(db: AsyncSession, a: AgentDefinition, v: AgentVersion) -> dict[str, Any]:
+async def restore_plan(db: AsyncSession, ctx: AccessContext, a: AgentDefinition, v: AgentVersion) -> dict[str, Any]:
     """恢复会怎样。把缺失、失效、变化的依赖一项项列出来，不悄悄删，也不自动换模型。
 
     status：ok 原样恢复；changed 能恢复但内容变了；unusable 能恢复但发布时会被拦下；
-    missing 已删除，恢复不了，确认后跳过；kept 草稿保持现在的设置。"""
+    warn 能恢复也能发布，但要注意；missing 已删除，恢复不了，确认后跳过；kept 草稿保持现在的设置。
+    blocked 不为空时不能恢复（原来的模型路由查不到：不换成别的模型冒充恢复，也不选默认模型）。
+
+    加锁顺序：路由 → 模型 → 供应商 → 工具 → Skill，和发布一样。"""
+    from app.modules.agent import checks  # checks 引用了本模块，放这里避免循环引用
+
     items: list[dict[str, Any]] = []
     # 预览摘要除了绑定给人看的清单，还绑定实际状态：清单文字一样（比如已经写着“变了”又改了一次）也能发现
     facts: list[Any] = []
@@ -240,7 +253,8 @@ async def restore_plan(db: AsyncSession, a: AgentDefinition, v: AgentVersion) ->
         health = await models.route_health(db, v.model_route_id)
         route_ok = True
     except NotFound:
-        items.append(_item("model", "missing", "原来的模型路由", "已删除。草稿保持现在的模型，请自己选择"))
+        items.append(_item("model", "missing", "原来的模型路由",
+                           "查不到了，不能恢复。不会换成草稿现在的模型或默认模型来冒充恢复"))  # fmt: skip
     if route_ok:
         name = f"{pin.config['deployment_name']}（{pin.config['model_name']}）"
         was = old["model"]
@@ -252,15 +266,11 @@ async def restore_plan(db: AsyncSession, a: AgentDefinition, v: AgentVersion) ->
             items.append(_item("model", "changed", name, "同一个模型，但配置在这个版本发布后改过"))
         else:
             items.append(_item("model", "ok", name, ""))
-        if not health.enabled:
-            items.append(_item("model", "unusable", name, "路由、模型或供应商已停用"))
-        if pin.runtime_type != v.runtime_type:
-            items.append(_item("model", "unusable", name, "运行时和模型现在对不上，发布时会被拦下"))
         facts.append(["model", str(pin.deployment_id), pin.fingerprint, health.enabled, pin.runtime_type])
 
     # 工具
     ids = {uuid.UUID(t) for t in old["tools"]}
-    alive = await capability.names(db, ids)
+    alive = await capability.names(db, ids, lock=True)
     bad = await capability.unusable(db, a.team_id, ids & set(alive))
     now = await _draft_tool_digests(db, ids & set(alive))
     facts.append(["tools", sorted(now.items()), sorted(map(str, bad))])
@@ -277,7 +287,8 @@ async def restore_plan(db: AsyncSession, a: AgentDefinition, v: AgentVersion) ->
 
     # Skill：草稿只能绑 Skill 本身，发布时用最新版
     sids = {uuid.UUID(s) for s in old["skills"]}
-    rows = {s.id: s for s in await db.scalars(select(SkillDefinition).where(SkillDefinition.id.in_(sids)))}
+    stmt = select(SkillDefinition).where(SkillDefinition.id.in_(sids)).with_for_update(read=True)
+    rows = {s.id: s for s in await db.scalars(stmt)}
     bad = await skills.unusable(db, a.team_id, set(rows))
     facts.append(["skills", sorted(map(str, bad))])
     for sid, s in sorted(old["skills"].items(), key=lambda x: x[1]["name"]):
@@ -301,13 +312,29 @@ async def restore_plan(db: AsyncSession, a: AgentDefinition, v: AgentVersion) ->
         else:
             items.append(_item("skill", "ok", s["name"], ""))
 
+    if route_ok:
+        # 恢复后的草稿用统一检查跑一遍：模型授权（归属团队和共享团队）、密钥能不能用、必需能力、运行时、团队状态。
+        # 和发布用同一套规则；工具、Skill 的问题上面已经逐项列出。
+        # 检查结论写进清单，跟着清单进摘要；只看结论（密钥有没有、能不能解开），不看密钥内容和测试新旧，
+        # 所以正常换密钥不让预览过期
+        after = checks.Target(a.team_id, v.runtime_type, v.model_route_id, frozenset(alive),
+                              frozenset(rows), v.permission_policy)  # fmt: skip
+        report = await checks.inspect(db, ctx, a, after, need_key=a.status == "enabled")
+        for e in report.errors:
+            if e["code"] not in ("TOOL_UNUSABLE", "SKILL_UNUSABLE"):
+                kind = "team" if e["code"] == "TEAM_DISABLED" else "model"
+                items.append(_item(kind, "unusable", name, f"{e['message']}，发布时会被拦下"))
+        for w in report.warnings:
+            if w["code"] == "MODEL_NO_CREDENTIAL":
+                items.append(_item("model", "warn", name, w["message"]))
+
     items.append(_item("grants", "kept", "共享团队", "版本里不记共享团队，保持草稿现在的设置"))
     return {
         "version_no": v.version_no,
         "revision": a.revision,
         "items": items,
         "digest": digest([a.revision, items, facts]),
-        "route_ok": route_ok,
+        "blocked": None if route_ok else "原来的模型路由查不到了，不能恢复这个版本",
     }
 
 

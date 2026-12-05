@@ -15,7 +15,7 @@ watch(agent, async (a) => { items.value = a ? await agentApi.versions(a.id).catc
 
 const SOURCE: Record<string, string> = { publish: '发布时锁定', migration: '升级时记录（不是当初发布时的配置）', test: '调试时锁定' }
 const STATUS: Record<string, [string, 'success' | 'warning' | 'danger' | 'info']> = {
-  ok: ['原样恢复', 'success'], changed: ['内容变了', 'warning'], unusable: ['发布时会被拦下', 'danger'],
+  ok: ['原样恢复', 'success'], changed: ['内容变了', 'warning'], unusable: ['发布时会被拦下', 'danger'], warn: ['需要注意', 'warning'],
   missing: ['已删除，恢复不了', 'danger'], kept: ['保持草稿现在的设置', 'info'],
 }
 const modelText = (m: PinnedModel | null) => (!m || m.state !== 'pinned' ? '查不到锁定的模型，不能执行' : `${m.deployment_name}（${m.model_name}）`)
@@ -76,7 +76,8 @@ async function restore() {
     </el-dialog>
 
     <el-dialog :model-value="!!plan" :title="`把 v${plan?.version_no} 恢复为草稿`" width="640px" append-to-body @close="plan = null">
-      <p class="muted">会覆盖现在的草稿。线上版本、启停状态都不变；恢复后要重新通过检查，发布出来是新的版本号。</p>
+      <el-alert v-if="plan?.blocked" :title="plan.blocked" type="error" :closable="false" show-icon />
+      <p v-else class="muted">会覆盖现在的草稿。线上版本、启停状态都不变；恢复后要重新通过检查，发布出来是新的版本号。</p>
       <el-table :data="plan?.items ?? []" size="small">
         <el-table-column label="项目" width="160"><template #default="{ row }">{{ row.name }}</template></el-table-column>
         <el-table-column label="情况" width="150"><template #default="{ row }"><el-tag :type="STATUS[row.status][1]" size="small">{{ STATUS[row.status][0] }}</el-tag></template></el-table-column>
@@ -84,7 +85,7 @@ async function restore() {
       </el-table>
       <template #footer>
         <el-button @click="plan = null">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="restore">确认恢复</el-button>
+        <el-button type="primary" :loading="busy" :disabled="!!plan?.blocked" @click="restore">确认恢复</el-button>
       </template>
     </el-dialog>
   </el-drawer>

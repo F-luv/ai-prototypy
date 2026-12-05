@@ -400,12 +400,13 @@ async def update_deployment(
     d = await db.scalar(select(ModelDeployment).where(ModelDeployment.id == deployment_id).with_for_update())
     if not d:
         raise NotFound("模型不存在")
-    p = await _get(db, ModelProvider, d.provider_id, "供应商")
+    # 再给供应商加共享锁（顺序“模型 → 供应商”，和发布一样）：确认凭证要绑定供应商的 revision，读的时候不能被改
+    p = await db.scalar(select(ModelProvider).where(ModelProvider.id == d.provider_id).with_for_update(read=True))
     changes = data.model_dump(exclude_unset=True, exclude={"team_ids", "confirm_token"})
     if changes.get("model_name") not in (None, d.model_name) and await executions.uses_model(db, d.id):
         raise Conflict("这个模型已有执行记录，不能改模型名称。请新建模型，再让路由指向它")
     await _confirm_change(
-        db, ctx, "deployment.update", d.id, changes, {"deployment": d.revision},
+        db, ctx, "deployment.update", d.id, changes, {"deployment": d.revision, "provider": p.revision},
         {d.id: (fp.of(p, d), fp.of(p, _with(d, changes)))}, data.confirm_token,
     )  # fmt: skip
     _apply(d, changes, ctx)

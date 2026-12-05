@@ -46,8 +46,12 @@ def compose_prompt(version: AgentVersion) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-async def load_history(db, execution: Execution) -> tuple[list[Turn], str, str | None]:
-    """返回（历史、本次输入、可恢复的 SDK 会话）。"""
+async def load_history(db, execution: Execution, pin: AgentVersionModel) -> tuple[list[Turn], str, str | None]:
+    """返回（历史、本次输入、可恢复的 SDK 会话）。
+
+    只有上一轮和这一轮的 Agent 版本、模型、行为指纹都一样，才接着上一轮的 SDK 会话；
+    否则返回空，Runtime 用平台保存的历史新开会话，用的是这一轮版本自己的提示词、工具和模型。
+    上一轮没记指纹（升级前的执行）不算兼容。调试每次发送都是新版本，所以不会接着旧会话。"""
     msg = await db.get(Message, execution.user_message_id)
     rows = list(
         await db.scalars(
@@ -63,8 +67,17 @@ async def load_history(db, execution: Execution) -> tuple[list[Turn], str, str |
     resume = None
     if rows and rows[-1].role == "assistant" and rows[-1].execution_id:
         prev = await db.get(Execution, rows[-1].execution_id)
-        # 上一轮正常结束且同为 Claude，才能接着它的 SDK 会话继续
-        if prev and prev.status == states.COMPLETED and execution.runtime_type == prev.runtime_type == "claude":
+        same = (
+            prev is not None
+            and prev.status == states.COMPLETED
+            and execution.runtime_type == prev.runtime_type == "claude"
+            and prev.agent_version_id == execution.agent_version_id
+            and prev.model_id == execution.model_id == pin.deployment_id
+            and prev.model_fingerprint is not None
+            and prev.model_fingerprint == pin.fingerprint
+            and prev.model_fp_version == pin.fp_version
+        )
+        if same:
             resume = prev.runtime_session_id
     return [Turn(r.role, r.content) for r in rows], msg.content, resume
 
@@ -207,7 +220,7 @@ class ExecutionRunner:
             pin = await db.get(AgentVersionModel, version.id)
             if pin is None or pin.deployment_id != e.model_id:
                 raise AppError("任务的模型和版本锁定的不一致，不能执行", code="MODEL_CHANGED")
-            history, user_input, resume = await load_history(db, e)
+            history, user_input, resume = await load_history(db, e, pin)
             # 检查（启用、授权、指纹、能力）和真正请求用的是同一份读出的配置
             model = await models.resolve_pinned(
                 db, pin.deployment_id, pin.fingerprint, e.team_id,

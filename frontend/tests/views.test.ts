@@ -12,6 +12,7 @@ import { useAuth } from '@/stores/auth'
 import { useChat } from '@/stores/chat'
 import { newRun } from '@/stores/run'
 import type { Deployment, Me, Provider, UsableAgent } from '@/types'
+import AgentVersions from '@/views/agents/AgentVersions.vue'
 import Deployments from '@/views/models/Deployments.vue'
 import Providers from '@/views/models/Providers.vue'
 import Teams from '@/views/system/Teams.vue'
@@ -181,6 +182,38 @@ describe('执行详情', () => {
     expect(done).toContain('没有记录')
     expect(done).toContain('没有调用模型')
     expect(await open(true, { model_trace: { model_name: 'm', api_protocol: 'openai_chat', timeout_seconds: 30, fingerprint: 'abc' } })).toContain('看下面的“模型调用”')
+  })
+})
+
+describe('版本恢复', () => {
+  const agent = { id: 'a', name: '助手', status: 'enabled', current_version_no: 1 }
+  const version = { id: 'v1', version_no: 1, runtime_type: 'generic', system_prompt: '', max_turns: 10, permission_policy: 'tool_default', tools: [], skills: [], release_note: '', created_at: '2026-01-01T00:00:00Z', model: null }
+  const open = async (plan: Record<string, unknown>) => {
+    vi.spyOn(api.agentApi, 'versions').mockResolvedValue([version] as never)
+    vi.spyOn(api.agentApi, 'restorePreview').mockResolvedValue({ version_no: 1, revision: 3, digest: 'dg', ...plan } as never)
+    const restore = vi.spyOn(api.agentApi, 'restore').mockResolvedValue(agent as never)
+    const w = render(AgentVersions as never, { props: { modelValue: null } })
+    await w.setProps({ modelValue: agent } as never)
+    await flushPromises()
+    ;[...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '恢复为草稿')!.click()
+    await flushPromises()
+    const confirm = [...document.querySelectorAll('button')].reverse().find((b) => b.textContent?.trim() === '确认恢复')!
+    return { w, restore, confirm }
+  }
+  it('原路由查不到：说明原因，不能确认', async () => {
+    const { w, confirm } = await open({ blocked: '原来的模型路由查不到了，不能恢复这个版本', items: [{ kind: 'model', status: 'missing', name: '原来的模型路由', detail: '查不到了' }] })
+    expect(document.body.textContent).toContain('不能恢复这个版本')
+    expect(confirm.disabled).toBe(true)
+    w.unmount()
+  })
+  it('能恢复：带上预览时的 revision 和摘要提交；提醒项显示出来', async () => {
+    const { w, restore, confirm } = await open({ blocked: null, items: [{ kind: 'model', status: 'warn', name: '模型甲', detail: '模型还没有配置 API Key' }] })
+    expect(document.body.textContent).toContain('需要注意')
+    expect(confirm.disabled).toBe(false)
+    confirm.click()
+    await flushPromises()
+    expect(restore).toHaveBeenCalledWith('a', 'v1', 3, 'dg')
+    w.unmount()
   })
 })
 

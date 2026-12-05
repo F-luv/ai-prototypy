@@ -386,9 +386,7 @@ async def diff(db: AsyncSession, ctx: AccessContext, agent_id: uuid.UUID, base: 
 async def restore_preview(db: AsyncSession, ctx: AccessContext, agent_id: uuid.UUID, version_id: uuid.UUID) -> dict:
     a = await get_managed(db, ctx, agent_id)
     require_editable(a)
-    plan = await versions.restore_plan(db, a, await _version(db, a, version_id))
-    plan.pop("route_ok")
-    return plan
+    return await versions.restore_plan(db, ctx, a, await _version(db, a, version_id))
 
 
 async def restore(
@@ -406,14 +404,16 @@ async def restore(
     require_editable(a)
     require_revision(a, expected_revision)
     v = await _version(db, a, version_id)
-    plan = await versions.restore_plan(db, a, v)
+    plan = await versions.restore_plan(db, ctx, a, v)
+    if plan["blocked"]:
+        # 原路由查不到：不保留草稿现在的模型冒充恢复成功，也不选默认模型。什么都不改
+        raise Conflict(plan["blocked"], code="RESTORE_ROUTE_MISSING")
     if plan["digest"] != digest:
         raise Conflict("预览之后情况有变化，请重新预览再恢复", code="RESTORE_PREVIEW_STALE")
     a.runtime_type, a.system_prompt = v.runtime_type, v.system_prompt
     a.max_turns, a.permission_policy = v.max_turns, v.permission_policy
-    if plan["route_ok"]:
-        await db.execute(delete(AgentModelBinding).where(AgentModelBinding.agent_id == a.id))
-        db.add(AgentModelBinding(agent_id=a.id, model_route_id=v.model_route_id))
+    await db.execute(delete(AgentModelBinding).where(AgentModelBinding.agent_id == a.id))
+    db.add(AgentModelBinding(agent_id=a.id, model_route_id=v.model_route_id))
     tools = {uuid.UUID(t["tool_id"]) for t in v.tools}
     alive_tools = set(await capability.names(db, tools))
     skill_ids = {uuid.UUID(x["skill_id"]) for x in v.skills}

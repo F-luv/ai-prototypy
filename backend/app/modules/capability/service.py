@@ -119,8 +119,11 @@ async def unusable(db: AsyncSession, team_id: uuid.UUID, tool_ids: set[uuid.UUID
     return tool_ids - set(await db.scalars(stmt))
 
 
-async def names(db: AsyncSession, tool_ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+async def names(db: AsyncSession, tool_ids: set[uuid.UUID], *, lock: bool = False) -> dict[uuid.UUID, str]:
+    """lock：给查到的工具加共享锁，删除、同步要等当前事务做完。"""
     stmt = select(ToolDefinition.id, ToolDefinition.tool_name).where(ToolDefinition.id.in_(tool_ids))
+    if lock:
+        stmt = stmt.with_for_update(read=True)
     return dict((await db.execute(stmt)).all())
 
 

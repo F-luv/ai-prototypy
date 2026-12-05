@@ -279,6 +279,32 @@ async def test_old_token_cannot_be_reused_after_a_b_a(plat):
     assert r["code"] == "MODEL_CHANGE_CONFIRM_STALE"
 
 
+async def test_model_token_invalid_after_provider_a_b_a(plat):
+    """拿到改模型的凭证后，供应商地址 A 改成 B 再改回 A：指纹和影响范围都恢复原样，旧凭证也不能用。"""
+    await plat.published()
+    d = await deployment(plat, "generic")
+    path = f"/models/deployments/{d['id']}"
+    old = (await plat.admin.patch(path, {"temperature": 0.3}, expect=409))["details"]["token"]
+    p = next(x for x in (await plat.admin.get("/models/providers"))["items"] if x["id"] == d["provider_id"])
+    pp = f"/models/providers/{p['id']}"
+    await change_model(plat, pp, {"base_url": p["base_url"] + "/b", "api_key": KEY})
+    await plat.admin.patch(pp, {"base_url": p["base_url"], "api_key": KEY})  # 改回 A：没有版本锁定 B，不用确认
+    r = await plat.admin.patch(path, {"temperature": 0.3, "confirm_token": old}, expect=409)
+    assert r["code"] == "MODEL_CHANGE_CONFIRM_STALE"
+
+
+async def test_provider_token_invalid_after_model_a_b_a(plat):
+    await plat.published()
+    d = await deployment(plat, "generic")
+    p = next(x for x in (await plat.admin.get("/models/providers"))["items"] if x["id"] == d["provider_id"])
+    pp, change = f"/models/providers/{p['id']}", {"base_url": p["base_url"] + "/b", "api_key": KEY}
+    old = (await plat.admin.patch(pp, change, expect=409))["details"]["token"]
+    await change_model(plat, f"/models/deployments/{d['id']}", {"temperature": 0.3})
+    await plat.admin.patch(f"/models/deployments/{d['id']}", {"temperature": None})
+    r = await plat.admin.patch(pp, change | {"confirm_token": old}, expect=409)
+    assert r["code"] == "MODEL_CHANGE_CONFIRM_STALE"
+
+
 async def test_token_holds_no_secrets_and_others_need_admin(plat, as_user):
     """凭证里没有配置、密钥、Agent 名字。影响到别的团队的 Agent 时，非管理员不能确认，也看不到它们是谁。"""
     import base64
@@ -459,6 +485,167 @@ async def test_restore_preview_binds_real_state_not_just_text(plat, as_user, db,
     assert await revision(a["id"]) == plan["revision"], "草稿没被改"
 
 
+@pytest.mark.parametrize("how", ["grant", "key", "capability"])
+async def test_restore_preview_binds_model_usability(plat, db, how):
+    """预览之后模型授权、密钥、必需能力变了：旧预览不能用；新预览把问题写出来。"""
+    a = await plat.published(tools=["add"])
+    v1 = a["version"]["id"]
+    d = await deployment(plat, "generic")
+    if how == "grant":
+        await plat.admin.patch(f"/models/deployments/{d['id']}", {"scope": "team", "team_ids": [plat.team_a]})
+    plan = await plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore-preview")
+    assert {i["status"] for i in plan["items"] if i["kind"] == "model"} == {"ok"}
+    if how == "grant":
+        await plat.admin.patch(f"/models/deployments/{d['id']}", {"team_ids": [plat.team_b]})
+    elif how == "key":
+        await plat.admin.delete(f"/models/providers/{d['provider_id']}/credential")
+    else:
+        await plat.admin.patch(f"/models/deployments/{d['id']}", {"capabilities": ["streaming"]})
+    body = {"expected_revision": plan["revision"], "digest": plan["digest"]}
+    r = await plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore", body, expect=409)
+    assert r["code"] == "RESTORE_PREVIEW_STALE"
+    plan = await plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore-preview")
+    details = " ".join(i["detail"] for i in plan["items"] if i["kind"] == "model" and i["status"] == "unusable")
+    want = {"grant": "没有模型授权", "key": "API Key", "capability": "tools"}[how]
+    assert want in details, plan["items"]
+
+
+async def test_restore_preview_survives_key_rotation(plat, db):
+    """正常换密钥（密钥一直可用）不让预览过期。换密钥后连接测试结果算“旧了”，这也不算。"""
+    a = await plat.published()
+    v1 = a["version"]["id"]
+    d = await deployment(plat, "generic")
+    await mark_verified(db, d["id"], {"tools": True, "streaming": True})
+    plan = await plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore-preview")
+    await plat.admin.patch(f"/models/providers/{d['provider_id']}", {"api_key": KEY + "-rotated"})
+    assert (await deployment(plat, "generic"))["test_state"] == "stale"
+    await plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore",
+                          {"expected_revision": plan["revision"], "digest": plan["digest"]})  # fmt: skip
+
+
+async def test_restore_refused_when_original_route_is_missing(plat, monkeypatch):
+    """原路由查不到（外键让正常业务到不了这里，用服务层故障注入）：预览说明原因，确认时拒绝，
+    不换成草稿现在的模型冒充恢复成功，不选默认模型，草稿和线上版本都不变。"""
+    from app.core.errors import NotFound
+    from app.modules.agent import versions
+
+    a = await plat.published(system_prompt="老版本")
+    v1 = a["version"]["id"]
+    await plat.admin.put(f"/agents/{a['id']}", await config_of(plat, a["id"], system_prompt="现在的草稿"))
+    before = await plat.admin.get(f"/agents/{a['id']}")
+    real = versions.models.pin_route
+
+    async def gone(db, route_id):
+        if str(route_id) == plat.routes["generic"]:
+            raise NotFound("模型路由不存在")
+        return await real(db, route_id)
+
+    monkeypatch.setattr(versions.models, "pin_route", gone)
+    plan = await plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore-preview")
+    assert plan["blocked"] and ("model", "missing") in {(i["kind"], i["status"]) for i in plan["items"]}
+    r = await plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore",
+                              {"expected_revision": plan["revision"], "digest": plan["digest"]}, expect=409)  # fmt: skip
+    assert r["code"] == "RESTORE_ROUTE_MISSING"
+    monkeypatch.undo()
+    after = await plat.admin.get(f"/agents/{a['id']}")
+    assert after == before, "草稿、revision、线上版本都没变"
+
+
+# ---- 有效配置比较：显示名不算行为 ----
+
+
+async def test_display_names_are_not_unpublished_changes(plat):
+    """只改模型、供应商的显示名：不算未发布的修改，也不能因此重复发布。改温度这种真实行为配置仍然能识别。"""
+    a = await plat.published()
+    d = await deployment(plat, "generic")
+    await plat.admin.patch(f"/models/deployments/{d['id']}", {"name": "改个显示名"})
+    await plat.admin.patch(f"/models/providers/{d['provider_id']}", {"name": "供应商改名"})
+    agent = await plat.admin.get(f"/agents/{a['id']}")
+    assert not agent["has_unpublished_changes"] and not agent["model_changed"]
+    assert (await plat.admin.get(f"/agents/{a['id']}/diff"))["changes"] == []
+    assert (await publish(plat.admin, a["id"], expect=409))["code"] == "NOTHING_TO_PUBLISH"
+    await change_model(plat, f"/models/deployments/{d['id']}", {"temperature": 0.3})
+    agent = await plat.admin.get(f"/agents/{a['id']}")
+    assert agent["has_unpublished_changes"] and agent["model_changed"]
+    assert [c["field"] for c in (await plat.admin.get(f"/agents/{a['id']}/diff"))["changes"]] == ["model"]
+
+
+async def test_skill_name_is_behavior(plat):
+    """Skill 名字会拼进系统提示词，改名要算行为差异。"""
+    s = await plat.admin.post("/skills", {"code": "s1", "name": "写作", "scope": "global", "instructions": "一"})
+    a = await plat.published(skill_ids=[s["id"]])
+    await plat.admin.patch(f"/skills/{s['id']}", {"name": "改名后的写作", "instructions": "一"})
+    assert (await plat.admin.get(f"/agents/{a['id']}"))["has_unpublished_changes"]
+
+
+# ---- Claude SDK 会话恢复 ----
+
+
+@pytest.fixture
+def requests_seen(monkeypatch):
+    """记下交给 Runtime 的请求（交出去那一刻的值）。"""
+    from app.modules.execution import executor
+
+    seen, real = [], executor.get_runtime
+
+    class Spy:
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def run(self, req, recorder, gateway):
+            seen.append({"resume": req.resume_session_id, "prompt": req.system_prompt,
+                         "history": len(req.history), "model": req.model.deployment_id})  # fmt: skip
+            return await self.inner.run(req, recorder, gateway)
+
+    monkeypatch.setattr(executor, "get_runtime", lambda kind: Spy(real(kind)))
+    return seen
+
+
+async def test_claude_session_resumes_only_for_the_same_version_model_and_fingerprint(
+    plat, as_user, worker, db, requests_seen
+):
+    """只有上一轮和这一轮的版本、模型、行为指纹都一样，才接着上一轮的 SDK 会话；否则用平台保存的历史新开会话，
+    并且用新版本自己的系统提示词。历史缺指纹时不当作兼容。调试每次是新版本，不接着旧会话。"""
+    alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
+    a = await plat.published("claude", system_prompt="第一版提示词")
+    c = await start(alice, a["id"], plat.team_a)
+    first = await ask(alice, c, "一")
+    second = await ask(alice, c, "二")
+    assert second["status"] == "COMPLETED"
+    session = await db.scalar(text("select runtime_session_id from execution where id = :e"), {"e": first["id"]})
+    assert session and requests_seen[1]["resume"] == session, "同一个版本：接着上一轮的会话"
+
+    await plat.admin.put(f"/agents/{a['id']}", await config_of(plat, a["id"], system_prompt="第二版提示词"))
+    await publish(plat.admin, a["id"])
+    await ask(alice, c, "三")
+    assert requests_seen[2]["resume"] is None, "换了版本：不接着旧会话"
+    assert requests_seen[2]["prompt"] == "第二版提示词" and requests_seen[2]["history"] == 4, "用新版本，历史不丢"
+
+    await ask(alice, c, "四")
+    assert requests_seen[3]["resume"], "新版本的第二轮可以接着"
+
+    tc = (await plat.admin.post("/conversations/test", {"agent_id": a["id"]}))["id"]
+    await ask(plat.admin, tc, "调试一")
+    await ask(plat.admin, tc, "调试二")
+    assert requests_seen[-1]["resume"] is None, "调试每次生成新版本，不接着旧会话"
+
+
+@pytest.mark.parametrize("change", ["model_fingerprint = NULL", "model_fingerprint = repeat('0', 64)", "model_id"])
+async def test_claude_session_not_resumed_when_previous_run_differs(plat, as_user, worker, db, requests_seen, change):
+    alice = await as_user("alice", "member", plat.team_a, admin=plat.admin)
+    a = await plat.published("claude")
+    c = await start(alice, a["id"], plat.team_a)
+    first = await ask(alice, c, "一")
+    if change == "model_id":
+        other, _ = await new_model(plat, "claude-other")
+        change = f"model_id = '{other['id']}'"
+    await db.execute(text(f"update execution set {change} where id = :e"), {"e": first["id"]})  # noqa: S608
+    await db.commit()
+    done = await ask(alice, c, "二")
+    assert done["status"] == "COMPLETED" and requests_seen[-1]["resume"] is None
+    assert requests_seen[-1]["history"] == 2, "用平台保存的历史新开会话"
+
+
 # ---- 各个执行入口用哪个版本 ----
 
 
@@ -634,6 +821,80 @@ async def test_restore_waits_for_edit_in_progress(plat):
         assert not task.done(), "恢复要等编辑结束"
         await tx.commit()
         assert (await task)["code"] == "AGENT_EDIT_CONFLICT"
+    finally:
+        await conn.close()
+
+
+async def test_model_change_waits_for_provider_change_and_binds_its_revision(plat):
+    """改模型时给供应商加共享锁：正在改供应商（比如清除密钥，只锁供应商）时要等它提交；
+    提交后供应商 revision 变了，之前拿到的改模型凭证失效。"""
+    await plat.published()
+    d = await deployment(plat, "generic")
+    path = f"/models/deployments/{d['id']}"
+    token = (await plat.admin.patch(path, {"temperature": 0.3}, expect=409))["details"]["token"]
+    conn = await raw()
+    try:
+        tx = conn.transaction()
+        await tx.start()
+        pid = uuid.UUID(d["provider_id"])
+        await conn.execute("select id from model_provider where id = $1 for update", pid)
+        await conn.execute("update model_provider set revision = revision + 1 where id = $1", pid)
+        task = asyncio.create_task(plat.admin.patch(path, {"temperature": 0.3, "confirm_token": token}, expect=409))
+        await asyncio.sleep(0.5)
+        assert not task.done(), "改模型要等正在进行的供应商修改"
+        await tx.commit()
+        assert (await task)["code"] == "MODEL_CHANGE_CONFIRM_STALE"
+    finally:
+        await conn.close()
+
+
+async def test_restore_waits_for_change_to_an_unusable_tool(plat, db):
+    """恢复时给版本引用的所有工具加共享锁，包括现在不可用的：工具正在被改时要等它提交，提交后旧预览过期。"""
+    a = await plat.published(tools=["add"])
+    v1 = a["version"]["id"]
+    tid = uuid.UUID(plat.tools["add"])
+    await db.execute(text("update tool_definition set enabled = false where id = :t"), {"t": tid})
+    await db.commit()
+    plan = await plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore-preview")
+    assert ("tool", "unusable") in {(i["kind"], i["status"]) for i in plan["items"]}
+    conn = await raw()
+    try:
+        tx = conn.transaction()
+        await tx.start()
+        await conn.execute("update tool_definition set description = '同步中改了说明' where id = $1", tid)
+        task = asyncio.create_task(plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore",
+                                                   {"expected_revision": plan["revision"], "digest": plan["digest"]},
+                                                   expect=409))  # fmt: skip
+        await asyncio.sleep(0.5)
+        assert not task.done(), "恢复要等工具改完"
+        await tx.commit()
+        assert (await task)["code"] == "RESTORE_PREVIEW_STALE"
+    finally:
+        await conn.close()
+
+
+async def test_restore_waits_for_change_to_an_unusable_skill(plat, db):
+    """恢复时给版本引用的所有 Skill 加共享锁，包括现在不可用的：Skill 正在被改时要等它提交，提交后旧预览过期。"""
+    s = await plat.admin.post("/skills", {"code": "s1", "name": "写作", "scope": "global", "instructions": "一"})
+    a = await plat.published(skill_ids=[s["id"]])
+    v1 = a["version"]["id"]
+    sid = uuid.UUID(s["id"])
+    await db.execute(text("update skill_definition set status = 'disabled' where id = :s"), {"s": sid})
+    await db.commit()
+    plan = await plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore-preview")
+    assert ("skill", "unusable") in {(i["kind"], i["status"]) for i in plan["items"]}
+    conn = await raw()
+    try:
+        tx = conn.transaction()
+        await tx.start()
+        await conn.execute("update skill_definition set status = 'enabled' where id = $1", sid)
+        task = asyncio.create_task(plat.admin.post(f"/agents/{a['id']}/versions/{v1}/restore",
+                                                   {"expected_revision": plan["revision"], "digest": plan["digest"]},
+                                                   expect=409))  # fmt: skip
+        await asyncio.sleep(0.5)
+        assert not task.done(), "恢复要等 Skill 改完"
+        await tx.commit()
+        assert (await task)["code"] == "RESTORE_PREVIEW_STALE"
     finally:
         await conn.close()
 

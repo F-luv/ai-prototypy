@@ -83,8 +83,9 @@ export interface PinnedModel {
 }
 export interface DiffChange { field: string; label: string; before: unknown; after: unknown; note?: string }
 export interface AgentDiff { base: string; target: string; changes: DiffChange[] }
-export interface RestoreItem { kind: string; status: 'ok' | 'changed' | 'unusable' | 'missing' | 'kept'; name: string; detail: string }
-export interface RestorePlan { version_no: number; revision: number; items: RestoreItem[]; digest: string }
+export interface RestoreItem { kind: string; status: 'ok' | 'changed' | 'unusable' | 'warn' | 'missing' | 'kept'; name: string; detail: string }
+/** blocked 不为空时不能恢复，写着原因（比如原来的模型路由查不到） */
+export interface RestorePlan { version_no: number; revision: number; items: RestoreItem[]; digest: string; blocked: string | null }
 export interface ImpactAgent { agent_id: string; code: string; name: string; version_no: number; kind: string }
 /** 改模型配置的影响：immediate 马上受影响，potential 停用或归档、以后可能受影响，others 还有看不到的 */
 export interface Impact { token?: string; immediate: ImpactAgent[]; potential: ImpactAgent[]; others: boolean }
